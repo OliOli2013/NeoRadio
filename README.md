@@ -1,12 +1,18 @@
-# NeoRadio 3.1.0 for Enigma2
+# NeoRadio for Enigma2
 
-**NeoRadio** is an internet-radio plugin for Enigma2 receivers. Version 3.0.0 is a maintenance, security and interface release built from NeoRadio 2.1 after a full static/package audit.
+**NeoRadio** is an internet-radio plugin for Enigma2 receivers. The public 3.2.1 release includes rebuilt Retro and Future screens for HD and Full HD; playback, favorites and Radio-Browser behavior are unchanged.
 
 The plugin keeps compatibility-oriented code for **Python 2.7 and Python 3 Enigma2 images**, while improving network handling, Radio-Browser integration, picon caching, update validation and the visual identity used by the AIO projects.
 
-Project website: **https://olioli2013.github.io/aio-iptv-projekt/**  
+Project website: **https://aio-iptv-projekt.pages.dev/**  
 Repository: **https://github.com/OliOli2013/NeoRadio**  
 Author: **Paweł Pawełek**
+
+## Download 3.2.1
+
+[IPK (OPKG)](https://github.com/OliOli2013/NeoRadio/releases/download/v3.2.1/enigma2-plugin-extensions-neoradio_all.ipk) · [DEB (DPKG)](https://github.com/OliOli2013/NeoRadio/releases/download/v3.2.1/enigma2-plugin-extensions-neoradio_all.deb) · [Release](https://github.com/OliOli2013/NeoRadio/releases/tag/v3.2.1) · [Changes](CHANGELOG_3_2_1.md)
+
+The repository's in-plugin update manifest still lists 3.1.0. If the tuner does not offer 3.2.1, download the correct package from the release above and install it manually. To switch screens, choose **Menu → Skin interfejsu** and reopen NeoRadio.
 
 ## Main features
 
@@ -65,7 +71,7 @@ The updater now:
 - installs only after validation
 - uses Enigma2 `TryQuitMainloop` for GUI restart when available
 
-## Build
+## Historical build notes (3.1.0)
 
 On Linux with Python 3:
 
