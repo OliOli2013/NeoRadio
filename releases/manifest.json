@@ -1,8 +1,11 @@
 {
   "name": "NeoRadio",
-  "version": "2.0",
-  "ipk": "https://github.com/OliOli2013/NeoRadio/releases/latest/download/enigma2-plugin-extensions-neoradio_all.ipk",
-  "source": "https://github.com/OliOli2013/NeoRadio/releases/latest/download/neoradio_repo.tar.gz",
-  "release_page": "https://github.com/OliOli2013/NeoRadio/releases/latest",
-  "changelog": "Station database refreshed from HDF radio bouquet update 20.06.2026, added 565 new stations, removed invalid local placeholder entries, added post-install /tmp cleanup, hardened GitHub IPK update cleanup, and minor translation/path cleanup fixes."
+  "version": "3.3.0",
+  "project_page": "https://aio-iptv-projekt.pages.dev/",
+  "release_page": "https://github.com/OliOli2013/NeoRadio/tree/main/releases",
+  "changelog": "Nowy ekran Studio, poprawione Retro i Future, szybsza obsługa playlist, poprawki ulubionych i autostartu. 2 otwiera wyszukiwanie, 8 wyłącznik czasowy.",
+  "ipk": "https://raw.githubusercontent.com/OliOli2013/NeoRadio/main/releases/enigma2-plugin-extensions-neoradio_3.3.0_all.ipk",
+  "sha256": "8bf467ccc8787be10ba9d1aabcd9c318de4d97a4baef314f6ac1d24ca5be5267",
+  "deb": "https://raw.githubusercontent.com/OliOli2013/NeoRadio/main/releases/enigma2-plugin-extensions-neoradio_3.3.0_all.deb",
+  "sha256_deb": "8bf467ccc8787be10ba9d1aabcd9c318de4d97a4baef314f6ac1d24ca5be5267"
 }

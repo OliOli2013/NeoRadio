@@ -1,32 +1,57 @@
-name: NeoRadio 3.2.1 build
+name: NeoRadio build
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   validate-and-build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Validate independent HD/FHD skins
-        run: python3 tools/validate_skins_3_2_1.py
-      - name: Build IPK and DEB
-        run: bash tools/build_release_3_2_1.sh
-      - name: Verify package files
-        run: |
-          ar t releases/enigma2-plugin-extensions-neoradio_3.2.1_all.ipk
-          dpkg-deb --info releases/enigma2-plugin-extensions-neoradio_3.2.1_all.deb
+      - name: Test skins, playback and both packages
+        run: sh tools/check_release.sh
+      - name: Verify published binaries and updater manifest
+        if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Release NeoRadio ')
+        run: python3 tools/verify_packages.py releases
       - uses: actions/upload-artifact@v4
         with:
-          name: NeoRadio-3.2.1-IPK-DEB
-          path: |
-            releases/enigma2-plugin-extensions-neoradio_3.2.1_all.ipk
-            releases/enigma2-plugin-extensions-neoradio_3.2.1_all.deb
-            releases/SHA256_3.2.1.txt
-            releases/manifest_3.2.1_UPLOAD_AFTER_RELEASE.json
+          name: NeoRadio-IPK-DEB
+          path: build/current/*
+          if-no-files-found: error
+
+  publish:
+    needs: validate-and-build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release NeoRadio ')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Publish verified packages from this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          version=$(jq -er '.version | select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))' manifest.json)
+          notes="CHANGELOG_${version//./_}.md"
+          test -f "$notes"
+          (cd releases && sha256sum -c "SHA256_$version.txt")
+          for ext in ipk deb; do
+            cp "releases/enigma2-plugin-extensions-neoradio_${version}_all.$ext" "enigma2-plugin-extensions-neoradio_all.$ext"
+          done
+          sha256sum enigma2-plugin-extensions-neoradio_all.{ipk,deb} > SHA256SUMS
+          gh release create "v$version" --target "$GITHUB_SHA" --title "NeoRadio $version" --notes-file "$notes" \
+            enigma2-plugin-extensions-neoradio_all.{ipk,deb} SHA256SUMS

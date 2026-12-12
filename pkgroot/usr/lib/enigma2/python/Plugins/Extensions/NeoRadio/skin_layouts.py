@@ -1,215 +1,203 @@
 # -*- coding: utf-8 -*-
-"""NeoRadio 3.2.1 independent HD/FHD themes.
-
-The screens contain real Enigma2 widgets. All dynamic text, lists, picons and
-artwork are provided by the existing plugin code, NOT baked into the PNG.
-"""
+"""NeoRadio skins. All dynamic content is drawn by native Enigma2 components."""
 from __future__ import print_function
 import os
 from xml.sax.saxutils import quoteattr
 
-_BASE_SIZE = (1680, 940)
 
-
-def _q(value):
-    return quoteattr(str(value))
-
-
-def _widget(name, pos, size, font=18, fg='#00ffffff', bg='#00000000', halign=None,
-            transparent=True, z=4, extra=None, scale=1.0):
-    x, y = pos
-    w, h = size
-    p = '%d,%d' % (int(round(x*scale)), int(round(y*scale)))
-    s = '%d,%d' % (max(1,int(round(w*scale))), max(1,int(round(h*scale))))
-    attrs = {'name':name, 'position':p, 'size':s, 'font':'Regular;%d' % max(12,int(round(font*scale))),
-             'foregroundColor':fg,'backgroundColor':bg,'transparent':'1' if transparent else '0',
-             'zPosition':str(z)}
-    if halign:
-        attrs['halign'] = halign
-    if extra:
-        attrs.update(extra)
-    return '    <widget %s />' % ' '.join('%s=%s' % (k,_q(v)) for k,v in attrs.items())
-
-
-def _pixmap_widget(name,pos,size,scale=1.0,z=3):
-    x,y=pos;w,h=size
-    return '    <widget name="%s" position="%d,%d" size="%d,%d" alphatest="blend" zPosition="%d" />' % (
-        name,round(x*scale),round(y*scale),round(w*scale),round(h*scale),z)
-
-
-def _layout(theme):
-    # x, y, width, height; all coordinates are on the 1680x940 canvas.
-    # Both themes use distinct geometry derived from the reference concepts.
-    white='#00f7ffff' if theme=='future' else '#00fff1d3'
-    muted='#00b5e4f7' if theme=='future' else '#00f0d4a3'
-    gold='#00ffd76a' if theme=='future' else '#00e9ad53'
-    brown='#003b1e0c'
-    green='#0030e483' if theme=='future' else '#00d3ff9e'
-    if theme=='future':
-        fields={
-            'list_title':((109,112,280,37),28,white,None),
-            'filter_label':((77,701,389,24),17,muted,None),
-            'search_label':((77,726,389,22),17,gold,None),
-            'help_label':((77,747,389,35),15,white,None),
-            'clock_label':((1393,28,254,44),20,white,'right'),
-            'status_label':((522,127,579,31),24,green,None),
-            'station_name':((521,160,594,51),35,white,None),
-            'station_meta':((523,213,594,32),23,muted,None),
-            'station_url':((524,249,586,25),17,muted,None),
-            'station_desc_title':((523,282,220,23),18,gold,None),
-            'station_desc':((526,308,580,35),17,white,None),
-            'station_extra':((522,343,574,22),15,muted,None),
-            'visualizer_label':((0,0,1,1),12,white,None),
-            'hero_clock':((0,0,1,1),12,white,None),
-            'hero_date':((0,0,1,1),12,white,None),
-            'spectrum_title':((0,0,1,1),12,white,None),
-            'spectrum_label':((835,430,209,39),30,'#0049e9ea','center'),
-            'np_header':((745,570,370,33),24,gold,None),
-            'np_title':((744,604,531,34),25,white,None),
-            'np_artist':((745,641,529,27),19,muted,None),
-            'np_album':((745,667,528,27),18,muted,None),
-            'np_status':((746,697,523,27),17,green,None),
-            'footer_brand':((746,725,148,21),15,gold,None),
-            'footer_label':((897,725,391,20),14,muted,None),
-            'picon_large_title':((0,0,1,1),12,white,None),
-            'audio_title':((0,0,1,1),12,white,None),
-            'audio_balance_title':((524,495,184,23),20,white,None),
-            'audio_treble_title':((879,495,184,23),20,white,None),
-            'audio_bass_title':((1236,495,184,23),20,white,None),
-            'audio_balance':((529,521,111,25),20,gold,None),
-            'audio_treble':((884,521,111,25),20,gold,None),
-            'audio_bass':((1241,521,111,25),20,gold,None),
-            'audio_balance_help':((530,548,315,20),13,muted,None),
-            'audio_treble_help':((885,548,310,20),13,muted,None),
-            'audio_bass_help':((1238,548,315,20),13,muted,None),
-            'key_red':((35,789,256,32),19,white,'center'),
-            'key_green':((319,789,235,32),19,white,'center'),
-            'key_yellow':((586,789,232,32),19,'#001f170b','center'),
-            'key_blue':((842,789,231,32),19,white,'center'),
-            'key_menu':((1104,789,267,32),18,white,'center'),
-            'key_info':((1396,789,252,32),18,white,'center'),
-            'detail_bitrate':((1464,153,162,32),23,white,'center'),
-            'detail_country':((1462,250,166,32),22,white,'center'),
-            'detail_favorite':((1460,351,164,32),19,white,'center'),
-            'credits_footer':((53,861,1203,35),17,muted,None),
-        }
-        listarea=(77,166,387,531,22,33)
-        picon=(1148,176,222,234)
-        cover=(519,584,197,152)
-        picon_large=(0,0,1,1)
-        cards=[(497,488,332,60),(849,488,333,60),(1209,488,403,60)]
-        listbg='#00051526'; sel_bg='#0000ceec'; sel_fg='#00031b2b'
-        bgcolor='#00061321'
-    else:
-        fields={
-            'list_title':((161,115,220,43),27,'#00371d0a',None),
-            'filter_label':((69,706,344,24),16,muted,None),
-            'search_label':((69,729,344,22),16,gold,None),
-            'help_label':((69,751,345,34),15,white,None),
-            'clock_label':((1289,44,256,35),19,gold,'right'),
-            'status_label':((1171,253,161,31),19,green,None),
-            'station_name':((650,246,483,50),28,white,None),
-            'station_meta':((650,298,476,31),22,muted,None),
-            'station_url':((650,333,480,25),17,muted,None),
-            'station_desc_title':((651,359,281,25),20,gold,None),
-            'station_desc':((650,387,478,44),17,white,None),
-            'station_extra':((650,428,476,21),15,gold,None),
-            'hero_clock':((0,0,1,1),12,white,None),
-            'hero_date':((0,0,1,1),12,white,None),
-            'visualizer_label':((0,0,1,1),12,white,None),
-            'spectrum_title':((1235,450,195,26),17,gold,'center'),
-            'spectrum_label':((1230,496,192,35),27,'#00ffdd6e','center'),
-            'np_header':((510,459,140,28),21,'#007c380c',None),
-            'np_title':((657,453,490,32),25,brown,None),
-            'np_artist':((665,489,474,28),20,brown,None),
-            'np_album':((665,516,474,23),18,brown,None),
-            'np_status':((288,780,712,25),16,green,None),
-            'footer_brand':((1008,781,161,22),14,gold,None),
-            'footer_label':((1170,781,409,20),14,muted,None),
-            'picon_large_title':((0,0,1,1),12,white,None),
-            'audio_title':((0,0,1,1),12,white,None),
-            'audio_balance_title':((569,610,117,23),17,'#00381e0c',None),
-            'audio_treble_title':((919,610,117,23),17,'#00381e0c',None),
-            'audio_bass_title':((1261,610,117,23),17,'#00381e0c',None),
-            'audio_balance':((745,610,46,24),19,brown,None),
-            'audio_treble':((1086,610,50,24),19,brown,None),
-            'audio_bass':((1433,610,46,24),19,brown,None),
-            'audio_balance_help':((545,644,270,19),12,muted,None),
-            'audio_treble_help':((893,644,270,19),12,muted,None),
-            'audio_bass_help':((1235,644,270,19),12,muted,None),
-            'key_red':((115,827,221,28),18,white,'center'),
-            'key_green':((366,827,194,28),18,white,'center'),
-            'key_yellow':((591,827,180,28),18,'#00291305','center'),
-            'key_blue':((803,827,185,28),18,white,'center'),
-            'key_menu':((1016,827,248,28),17,white,'center'),
-            'key_info':((1294,827,237,28),18,white,'center'),
-            'detail_bitrate':((0,0,1,1),12,white,None),
-            'detail_country':((0,0,1,1),12,white,None),
-            'detail_favorite':((0,0,1,1),12,white,None),
-            'credits_footer':((500,878,591,38),15,gold,'center'),
-        }
-        listarea=(67,187,333,516,21,32)
-        picon=(486,266,146,154)
-        cover=(0,0,1,1)
-        picon_large=(0,0,1,1)
-        cards=[(524,557,281,85),(869,557,279,85),(1210,557,285,85)]
-        listbg='#001f120a';sel_bg='#00e8bb5a';sel_fg='#00321905'
-        bgcolor='#00321a0c'
-    return fields,listarea,picon,cover,picon_large,cards,bgcolor,listbg,sel_bg,sel_fg
+WHITE = "F4F7FF"
+MUTED = "A8BBD3"
+MINT = "54E8C0"
+GOLD = "FFCB79"
+INK = "0B1322"
+PANEL = "132239"
 
 
 def create_theme_skin(theme, fhd, assets_path):
-    if theme not in ('retro','future'):
-        raise ValueError('Unknown NeoRadio theme')
-    scale=1.0 if fhd else 1180.0/1680.0
-    W,H=(1680,940) if fhd else (1180,660)
-    fields,listarea,picon,cover,picon_large,cards,bgcolor,listbg,sel_bg,sel_fg=_layout(theme)
-    img_name='skin_%s_%s.png' % (theme, 'fhd' if fhd else 'hd')
-    image_path=os.path.join(assets_path,img_name)
-    lines=['<screen name="NeoRadioMain" position="center,center" size="%d,%d" title="NeoRadio Online" backgroundColor="%s">' % (W,H,bgcolor)]
-    lines.append('    <ePixmap position="0,0" size="%d,%d" pixmap=%s zPosition="0" alphatest="blend" />' % (W,H,_q(image_path)))
-    # Actual list widget must be opaque and match the prepared blank panel.
-    x,y,w,h,ft,it=listarea
-    lines.append(_widget('station_list',(x,y),(w,h),font=ft,fg='#00ffffff' if theme=='future' else '#00fff0d7',bg=listbg,
-       transparent=False,z=2,scale=scale,extra={'scrollbarMode':'showOnDemand','itemHeight':str(int(it*scale)),
-          'foregroundColorSelected':sel_fg,'backgroundColorSelected':sel_bg}))
-    pixmaps={'picon':picon,'cover':cover,'picon_large':picon_large}
-    for name,pos in pixmaps.items():
-        lines.append(_pixmap_widget(name,(pos[0],pos[1]),(pos[2],pos[3]),scale=scale,z=3))
-    for i,name in enumerate(('audio_balance_card','audio_treble_card','audio_bass_card')):
-        pos=cards[i]
-        lines.append(_pixmap_widget(name,(pos[0],pos[1]),(pos[2],pos[3]),scale=scale,z=4))
-    # All dynamic labels are independent of the illustration (the previous bug was
-    # drawing them on black opaque widgets above the pixmap).
-    for name,data in fields.items():
-        rect,font,color,align=data
-        lines.append(_widget(name,rect[:2],rect[2:],font=font,fg=color,halign=align,
-                             transparent=True,z=6 if name.startswith('audio_') else 5,scale=scale))
-    for name in ('header_title','audio_help'):
-        lines.append(_widget(name,(0,0),(1,1),font=12,fg='#00000000',scale=scale))
-    # Both themes preserve the existing overlay-based screensaver behavior.
-    saver=[('saver_bg',(0,0,1680,940)),
-       ('saver_picon',(1252,690,260,120)),
-       ('saver_station',(155,762,1080,53)),
-       ('saver_hint',(155,821,1050,33)),
-       ('saver_clock',(605,243,480,87)),
-       ('saver_date',(604,345,482,38))]
-    for name,(x,y,w,h) in saver:
-        if name=='saver_picon':
-            lines.append(_pixmap_widget(name,(x,y),(w,h),scale=scale,z=22))
-        else:
-            lines.append(_widget(name,(x,y),(w,h),font=70 if name=='saver_clock' else 28,
-                fg='#00ffffff' if name!='saver_bg' else '#00000000',bg='#00040a13',
-                transparent=False if name=='saver_bg' else True,z=20 if name=='saver_bg' else 22,scale=scale))
-    lines.append('</screen>')
-    return '\n'.join(lines)
+    size = (1680, 940) if fhd else (1180, 660)
+    scale = size[0] / 1680.0
+    lines = ['<screen name="NeoRadioMain" position="center,center" size="%d,%d" '
+             'title="NeoRadio" flags="wfNoBorder" backgroundColor="#000B1322">' % size]
 
-if __name__=='__main__':
-    import xml.etree.ElementTree as ET
-    for theme in ('future','retro'):
-        for fhd in (True,False):
-            s=create_theme_skin(theme,fhd,'/tmp/mock')
-            x=ET.fromstring(s)
-            names=[v.get('name') for v in x.findall('widget')]
-            assert len(names)==len(set(names)), 'duplicates'
-            print(theme, fhd,len(names))
+    def px(value):
+        return int(round(value * scale))
+
+    def element(kind, box, **attrs):
+        x, y, w, h = box
+        attrs["position"] = "%d,%d" % (px(x), px(y))
+        attrs["size"] = "%d,%d" % (max(1, px(x+w)-px(x)), max(1, px(y+h)-px(y)))
+        data = " ".join("%s=%s" % (k, quoteattr(str(v))) for k, v in sorted(attrs.items()))
+        lines.append("    <%s %s />" % (kind, data))
+
+    def block(box, color, z=1):
+        element("eLabel", box, backgroundColor="#00"+color, zPosition=z)
+
+    def label(name, x, y, w, h, font, color=WHITE, align="left", z=5):
+        element("widget", (x, y, w, h), name=name, font="Regular;%d" % max(12, px(font)),
+                foregroundColor="#00"+color, transparent=1, noWrap=1,
+                valign="center", halign=align, zPosition=z)
+
+    def art(name, box, z=4):
+        element("widget", box, name=name, alphatest="blend", zPosition=z)
+
+    def stations(box, rows, font, bg, fg, selection, selected_fg):
+        x, y, w, h = box
+        item = int((px(y+h)-px(y)) // rows)
+        element("widget", box, name="station_list", font="Regular;%d" % px(font),
+                itemHeight=item, scrollbarMode="showOnDemand", zPosition=3,
+                backgroundColor="#00"+bg, foregroundColor="#00"+fg,
+                backgroundColorSelected="#00"+selection, foregroundColorSelected="#00"+selected_fg)
+
+    def equalizer(boxes, text, dim, accent, track):
+        for tone, box in zip(("balance", "treble", "bass"), boxes):
+            x, y, w, h = box
+            name = "audio_" + tone
+            if h >= 80:
+                label(name+"_title", x, y, w-68, 33, 23, text)
+                label(name, x+w-64, y, 64, 33, 24, accent, "right")
+                label(name+"_help", x, y+53, w, 28, 19, dim)
+                bar = (x, y+39, w, 7)
+            else:
+                label(name+"_title", x, y, w-64, 25, 19, text)
+                label(name, x+w-60, y, 60, 25, 19, accent, "right")
+                label(name+"_help", x, y+31, w, 22, 16, dim)
+                bar = (x, y+25, w, 5)
+            element("widget", bar, name=name+"_card", borderWidth=0, zPosition=5,
+                    backgroundColor="#00"+track, foregroundColor="#00"+accent)
+
+    def keys(boxes, font, dark_yellow=True):
+        for key, rect in zip(("red", "green", "yellow", "blue", "menu", "info"), boxes):
+            color = "261A05" if dark_yellow and key == "yellow" else WHITE
+            label("key_"+key, *(rect + (font, color, "center")))
+
+    if theme == "default":
+        block((0, 0, 1680, 100), "101C30")
+        for i, height in enumerate((16, 32, 54, 28, 44, 20)):
+            block((40+i*10, 50-height//2, 6, height), MINT if i < 4 else GOLD, 2)
+        label("header_title", 121, 18, 245, 60, 44)
+        label("credits_footer", 380, 28, 640, 44, 21, MUTED)
+        label("hero_date", 1024, 29, 373, 42, 23, MUTED, "right")
+        label("clock_label", 1410, 18, 228, 64, 42, WHITE, "right")
+
+        block((28, 124, 515, 704), PANEL)
+        label("list_title", 52, 140, 180, 44, 32)
+        label("filter_label", 237, 144, 280, 36, 21, MINT, "right")
+        block((51, 197, 465, 2), "293D56", 2)
+        stations((46, 212, 479, 504), 12, 26, PANEL, WHITE, MINT, INK)
+        block((51, 728, 465, 2), "293D56", 2)
+        label("search_label", 53, 740, 466, 36, 23, WHITE)
+        label("sleep_label", 53, 779, 466, 36, 23, GOLD)
+
+        block((567, 124, 1085, 328), "132942")
+        block((567, 124, 6, 328), MINT, 2)
+        block((599, 157, 265, 261), "0B1C32", 2)
+        art("picon", (610, 168, 243, 239))
+        label("np_header", 900, 146, 424, 36, 21, MINT)
+        label("spectrum_label", 1332, 143, 284, 42, 26, GOLD, "right")
+        label("picon_large_title", 900, 193, 718, 57, 42)
+        label("np_title", 900, 257, 718, 44, 33)
+        label("np_artist", 900, 308, 718, 34, 25, MUTED)
+        label("np_album", 900, 347, 718, 32, 22, MUTED)
+        label("np_status", 900, 390, 718, 32, 20, MINT)
+
+        block((567, 474, 1085, 179), PANEL)
+        art("cover", (590, 492, 143, 143))
+        label("station_desc_title", 760, 486, 250, 30, 19, GOLD)
+        label("station_url", 1025, 486, 590, 30, 20, MUTED, "right")
+        label("station_name", 760, 520, 858, 44, 33)
+        label("station_meta", 760, 566, 858, 34, 24, WHITE)
+        label("station_desc", 760, 604, 858, 32, 21, MUTED)
+
+        block((567, 675, 1085, 153), PANEL)
+        label("audio_title", 594, 685, 385, 32, 20, GOLD)
+        label("audio_help", 1010, 685, 606, 32, 19, MUTED, "right")
+        equalizer([(597, 728, 299, 81), (954, 728, 299, 81), (1311, 728, 299, 81)],
+                  WHITE, MUTED, MINT, "354962")
+        label("status_label", 40, 835, 1600, 36, 21, MUTED)
+        boxes = []
+        for i, color in enumerate(("FC5968", "4DD697", "FFCA64", "579EFF", "70849D", "70849D")):
+            x = 28 + 273*i
+            block((x, 882, 258, 46), "1B2B43")
+            block((x, 882, 6, 46), color, 2)
+            boxes.append((x+10, 883, 246, 44))
+        keys(boxes, 23, False)
+    elif theme in ("future", "retro"):
+        filename = "skin_%s_%s.png" % (theme, "fhd" if fhd else "hd")
+        element("ePixmap", (0, 0, 1680, 940), pixmap=os.path.join(assets_path, filename),
+                alphatest="blend", zPosition=0)
+        if theme == "future":
+            cyan = "5CE4F4"
+            label("list_title", 103, 113, 211, 37, 27)
+            label("spectrum_label", 358, 114, 110, 35, 20, GOLD, "center")
+            stations((78, 165, 388, 528), 15, 23, "061526", WHITE, cyan, INK)
+            label("filter_label", 80, 703, 385, 24, 18, MUTED)
+            label("search_label", 80, 728, 385, 24, 18, WHITE)
+            label("sleep_label", 80, 753, 385, 24, 18, GOLD)
+            label("clock_label", 1405, 21, 248, 56, 35, WHITE, "center")
+            label("station_desc_title", 522, 133, 186, 30, 20, GOLD)
+            label("station_url", 717, 133, 378, 30, 19, MUTED, "right")
+            label("station_name", 522, 172, 570, 53, 37)
+            label("station_meta", 522, 230, 571, 34, 23, cyan)
+            label("station_desc", 522, 273, 571, 34, 21, WHITE)
+            label("station_extra", 522, 311, 571, 32, 20, MUTED)
+            art("cover", (1155, 181, 228, 228))
+            for name, y in (("bitrate", 145), ("country", 247), ("favorite", 349)):
+                label("detail_"+name, 1450, y, 187, 54, 21, WHITE, "center")
+            equalizer([(521, 495, 301, 53), (877, 495, 302, 53), (1240, 495, 384, 53)],
+                      WHITE, MUTED, MINT, "35536C")
+            art("picon", (526, 587, 182, 152))
+            label("picon_large_title", 758, 580, 510, 34, 25, GOLD)
+            label("np_title", 758, 620, 510, 37, 27)
+            label("np_artist", 758, 662, 510, 32, 22, MUTED)
+            label("np_album", 758, 697, 510, 32, 20, MUTED)
+            label("np_status", 1308, 710, 175, 30, 17, cyan, "center")
+            keys([(39, 788, 248, 40), (316, 788, 231, 40), (588, 788, 220, 40),
+                  (845, 788, 232, 40), (1110, 788, 257, 40), (1401, 788, 240, 40)], 21)
+            label("status_label", 52, 864, 697, 38, 21, WHITE)
+            label("credits_footer", 759, 864, 528, 38, 18, MUTED, "right")
+        else:
+            ivory, warm, dark = "FFF2DD", "EBC58B", "3B210C"
+            label("list_title", 161, 118, 205, 40, 27, dark, "center")
+            label("clock_label", 1263, 32, 284, 49, 31, GOLD, "center")
+            stations((63, 191, 342, 438), 12, 22, "211309", ivory, "E8BC72", dark)
+            label("filter_label", 69, 643, 332, 28, 19, warm)
+            label("search_label", 69, 678, 332, 28, 19, ivory)
+            label("sleep_label", 69, 711, 332, 28, 19, GOLD)
+            art("cover", (489, 268, 140, 148))
+            label("station_desc_title", 661, 248, 190, 30, 19, GOLD)
+            label("station_url", 855, 248, 266, 30, 17, warm, "right")
+            label("station_name", 661, 282, 465, 47, 31, ivory)
+            label("station_meta", 661, 334, 465, 32, 21, warm)
+            label("station_desc", 661, 376, 465, 42, 20, ivory)
+            label("spectrum_label", 1169, 252, 173, 34, 21, ivory, "center")
+            label("picon_large_title", 507, 453, 649, 28, 21, "693608")
+            label("np_title", 507, 482, 649, 30, 24, dark)
+            label("np_artist", 507, 513, 649, 24, 18, dark)
+            label("np_status", 1242, 450, 185, 27, 17, GOLD, "center")
+            equalizer([(544, 573, 238, 53), (889, 573, 238, 53), (1230, 573, 238, 53)],
+                      ivory, ivory, "FFE2A3", "593115")
+            # Cover the original printed key captions and use a single clean rail.
+            block((96, 765, 1490, 5), "AE7335")
+            block((96, 770, 1490, 111), "28160E")
+            label("status_label", 119, 775, 1444, 36, 21, ivory, "center")
+            for x, w, fill in ((109, 238, "82291D"), (363, 204, "315B27"),
+                               (586, 193, "8A5E19"), (798, 196, "1F4260"),
+                               (1011, 264, "503420"), (1289, 252, "503420")):
+                block((x, 819, w, 46), "BB874D", 2)
+                block((x+2, 821, w-4, 42), fill, 3)
+            keys([(118, 824, 218, 37), (372, 824, 186, 37), (594, 824, 175, 37),
+                  (806, 824, 180, 37), (1020, 824, 243, 37), (1302, 824, 226, 37)], 19, False)
+            block((370, 876, 940, 47), "28160E", 2)
+            label("credits_footer", 452, 882, 776, 31, 18, warm, "center")
+    else:
+        raise ValueError("Unknown NeoRadio skin")
+
+    element("widget", (0, 0, 1680, 940), name="saver_bg", font="Regular;12",
+            backgroundColor="#00060911", transparent=0, zPosition=20)
+    art("saver_picon", (560, 0, 248, 134), 22)
+    label("saver_clock", 0, 0, 540, 90, 72, WHITE, "left", 22)
+    label("saver_date", 0, 96, 540, 40, 28, MINT, "left", 22)
+    label("saver_station", 0, 154, 810, 57, 42, WHITE, "left", 22)
+    label("saver_hint", 0, 220, 810, 38, 26, MUTED, "left", 22)
+    lines.append("</screen>")
+    return "\n".join(lines)

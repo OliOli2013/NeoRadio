@@ -1,5 +1,6 @@
-NeoRadio Online 2.1
-Stacje z bukietu HDF Radio Streams, deduplikacja Polska/Poland/Polen, filtry języków stacji, osobny niebieski przycisk filtrów oraz zapamiętywanie ostatniej stacji i historii odtwarzania.
-
-
-2.1: Dodano trzy potencjometry audio na głównej stronie radia: balans L/P, wysokie tony i niskie tony. Skróty: 1/3 balans, 4/6 wysokie, 7/9 niskie, 5 reset.
+NeoRadio 3.3.0 • Paweł Pawełek • AIO Team
+OK lub zielony uruchamia stację. Żółty zmienia ulubione, niebieski otwiera filtry.
+2 otwiera wyszukiwarkę, 8 ustawia wyłącznik na czas pracy otwartej wtyczki.
+MENU zawiera ustawienia, zmianę wyglądu i aktualizacje. Po zmianie skina otwórz ponownie NeoRadio.
+2 opens search and 8 sets the sleep timer while NeoRadio is open.
+https://github.com/OliOli2013/NeoRadio

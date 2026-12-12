@@ -10,6 +10,9 @@ import unicodedata
 import glob
 import hashlib
 import tarfile
+import tempfile
+from . import radio_core as radio
+now = getattr(time, 'monotonic', time.time)
 try:
     import subprocess
 except Exception:
@@ -27,11 +30,9 @@ try:
 except Exception:
     threading = None
 try:
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image
 except Exception:
     Image = None
-    ImageDraw = None
-    ImageFont = None
 try:
     from urllib2 import Request, urlopen
     from urlparse import urlparse, urljoin
@@ -63,6 +64,7 @@ try:
 except Exception:
     ComponentsConsole = None
 from Components.Label import Label
+from Components.ProgressBar import ProgressBar
 from Components.MenuList import MenuList
 from Components.Pixmap import Pixmap
 from Components.config import config, ConfigSubsection, ConfigText, ConfigYesNo, configfile
@@ -79,9 +81,13 @@ try:
     from enigma import eDVBVolumecontrol
 except Exception:
     eDVBVolumecontrol = None
+try:
+    from enigma import iPlayableService
+except ImportError:
+    iPlayableService = None
 from Tools.Directories import resolveFilename, SCOPE_CONFIG
 
-PLUGIN_VERSION = "3.2.1"
+PLUGIN_VERSION = "3.3.0"
 PLUGIN_NAME = "NeoRadio"
 PLUGIN_TITLE = "NeoRadio"
 PLUGIN_DESC = "NeoRadio - internet radio for Enigma2"
@@ -93,11 +99,9 @@ USER_STATIONS_FILE = os.path.join(CONFIG_DIR, "neoradio_user_stations.json")
 BASE_STATIONS_FILE = os.path.join(PLUGIN_PATH, "stations.json")
 COVER_DIR = os.path.join(PLUGIN_PATH, "covers")
 DEFAULT_COVER = os.path.join(PLUGIN_PATH, "cover_default.png")
-DEFAULT_PICON = os.path.join(PLUGIN_PATH, "visualradio.png")
-PROJECT_URL = "https://olioli2013.github.io/aio-iptv-projekt/"
+DEFAULT_PICON = DEFAULT_COVER
+PROJECT_URL = "https://aio-iptv-projekt.pages.dev/"
 PROJECT_QR = os.path.join(PLUGIN_PATH, "website_qr.png")
-AUDIO_UI_CACHE_DIR = os.path.join(CONFIG_DIR, "neoradio_ui_cache")
-AUDIO_UI_ASSET_DIR = os.path.join(PLUGIN_PATH, "audio_ui_assets")
 SKIN_ASSET_DIR = os.path.join(PLUGIN_PATH, "skins")
 DEFAULT_PICON_DIRS = [
     "/usr/share/enigma2/picon",
@@ -228,7 +232,6 @@ if not hasattr(config.plugins.neoradio, "radio_browser_limit"):
     config.plugins.neoradio.radio_browser_limit = ConfigText(default=to_text(RADIO_BROWSER_DEFAULT_LIMIT), fixed_size=False)
 
 DEFAULT_GITHUB_MANIFEST_URL = "https://raw.githubusercontent.com/OliOli2013/NeoRadio/main/manifest.json"
-UPDATE_TEMP_IPK = "/tmp/neoradio_update.ipk"
 
 
 def slugify(value):
@@ -248,9 +251,10 @@ def slugify(value):
 def load_json_file(path, default_value):
     try:
         if os.path.exists(path):
-            handle = io.open(path, "r", encoding="utf-8")
-            data = json.load(handle)
-            handle.close()
+            with io.open(path, "r", encoding="utf-8-sig") as handle:
+                data = json.load(handle)
+            if isinstance(default_value, list) and not isinstance(data, list):
+                return default_value
             return data
     except Exception:
         pass
@@ -635,14 +639,13 @@ def normalize_station_language(value, country=None, name=None, group=None, url=N
     return u"Inne"
 
 
+def fold_search(value):
+    simple = unicodedata.normalize("NFKD", value.lower().replace(u"ł", u"l"))
+    return u"".join(char for char in simple if not unicodedata.combining(char))
+
+
 def normalize_stream_url_key(url):
-    url = to_text(url).strip().lower()
-    url = url.replace(u"%3a", u":").replace(u"%3A", u":").replace(u"%2f", u"/").replace(u"%2F", u"/")
-    try:
-        url = re.sub(r"[\?#].*$", "", url)
-    except Exception:
-        pass
-    return url.rstrip(u"/")
+    return radio.stream_key(to_text(url))
 
 
 def station_identity_key(station):
@@ -656,6 +659,9 @@ def station_identity_key(station):
 def normalize_station(entry):
     name = to_text(entry.get("name", "Unknown")).strip()
     url = to_text(entry.get("url", "")).strip()
+    if name.lower() in ("null", "none"):
+        name = radio.public_host(url)
+    logo = to_text(entry.get("picon_url", "")).strip()
     genre = to_text(entry.get("genre", "Other")).strip() or u"Other"
     group = to_text(entry.get("group", entry.get("genre", ""))).strip() or genre
     country = normalize_country(entry.get("country", "Online"))
@@ -670,7 +676,7 @@ def normalize_station(entry):
         "description": to_text(entry.get("description", "")),
         "homepage": to_text(entry.get("homepage", "")),
         "picon": to_text(entry.get("picon", "")),
-        "picon_url": to_text(entry.get("picon_url", "")),
+        "picon_url": logo if radio.is_http(logo) else u"",
         "metadata_url": to_text(entry.get("metadata_url", "")),
         "metadata_type": to_text(entry.get("metadata_type", "auto")),
         "metadata_title_key": to_text(entry.get("metadata_title_key", "")),
@@ -687,23 +693,18 @@ def normalize_station(entry):
 def load_stations():
     stations = []
     seen_urls = {}
-    seen_names = {}
-    sources = (RADIO_BROWSER_STATIONS_FILE,) if RADIO_BROWSER_ONLY_MODE else (BASE_STATIONS_FILE, USER_STATIONS_FILE, RADIO_BROWSER_STATIONS_FILE)
+    sources = (RADIO_BROWSER_STATIONS_FILE,) if RADIO_BROWSER_ONLY_MODE else (USER_STATIONS_FILE, RADIO_BROWSER_STATIONS_FILE, BASE_STATIONS_FILE)
     for src in sources:
         for item in load_json_file(src, []):
             try:
                 norm = normalize_station(item)
-                if not norm.get("url"):
+                if not norm["name"] or not radio.is_http(norm["url"]):
                     continue
-                url_key = normalize_stream_url_key(norm.get("url", ""))
-                name_key = slugify(norm.get("name", "")) + u"|" + normalize_station_language(norm.get("language", ""), norm.get("country", ""))
-                if (url_key and url_key in seen_urls) or (name_key and name_key in seen_names):
+                url_key = normalize_stream_url_key(norm["url"])
+                if url_key in seen_urls:
                     continue
+                seen_urls[url_key] = True
                 stations.append(norm)
-                if url_key:
-                    seen_urls[url_key] = True
-                if name_key:
-                    seen_names[name_key] = True
             except Exception:
                 pass
     def sort_key(item):
@@ -729,6 +730,8 @@ def load_history():
     for item in load_json_file(HISTORY_FILE, []):
         try:
             norm = normalize_station(item)
+            if item.get("played_at"):
+                norm["played_at"] = safe_int(item.get("played_at"))
             key = station_identity_key(norm)
             if key and key not in seen:
                 result.append(norm)
@@ -1152,6 +1155,50 @@ I18N["pl"] = {
     "screensaver_title": u"Wygaszacz NeoRadio",
 }
 
+I18N['pl'].update({
+    'sleep': u'Wyłącznik czasowy', 'sleep_off': u'Wyłączony', 'sleep_hint': u'8   Wyłącznik',
+    'sleep_until': u'Koniec za %s', 'stopped': u'Radio zatrzymane', 'stop': u'Zatrzymaj radio',
+    'locate': u'Pokaż słuchaną stację', 'start_hint': u'Wybierz stację i naciśnij OK',
+    'save_failed': u'Nie zapisano zmian. Sprawdź wolne miejsce.',
+    'playing': u'Gra   /   %s', 'resolving': u'Łączenie z %s',
+    'play_failed': u'Nie udało się odtworzyć stacji. Naciśnij OK, aby spróbować ponownie.',
+    'np_header': u'TERAZ GRA', 'np_wait': u'Oczekiwanie na dane utworu',
+    'metadata_missing': u'Stacja nie podaje tytułu utworu',
+    'metadata_active': u'Metadane ze strumienia', 'metadata_network_active': u'Metadane online',
+    'red_exit': u'Wyjdź', 'green_play': u'Odtwórz', 'yellow_fav': u'Ulubione',
+    'blue_filter': u'Filtry', 'menu_cfg': u'MENU   Opcje', 'info_details': u'INFO   Szczegóły',
+    'stations_online': u'Stacje', 'station_desc_title': u'NA LIŚCIE', 'audio_title': u'DŹWIĘK',
+    'help': u'5   Reset     0   Kolor', 'audio_help': u'5   Reset     0   Kolor',
+    'audio_balance': u'Balans', 'audio_treble': u'Wysokie', 'audio_bass': u'Niskie',
+    'audio_inactive': u'Zapisano ustawienie. Regulacja niedostępna na tym odbiorniku.',
+    'balance_safe': u'Tryb bezpieczny zachowuje systemowy balans głośności.',
+    'skin_default': u'Studio (domyślny)', 'theme_dark_premium': u'Miętowy', 'theme_blue_premium': u'Błękitny',
+    'about_intro': u'Radio internetowe dla Enigma2. Wyszukuj stacje klawiszem 2, ustaw wyłącznik klawiszem 8 i wracaj do słuchanej stacji z MENU.',
+    'github_missing_ipk': u'Brak zgodnej paczki, sumy SHA-256 lub menedżera pakietów.',
+})
+I18N['en'].update({
+    'sleep': u'Sleep timer', 'sleep_off': u'Off', 'sleep_hint': u'8   Sleep timer',
+    'sleep_until': u'Stop in %s', 'stopped': u'Radio stopped', 'stop': u'Stop radio',
+    'locate': u'Find playing station', 'start_hint': u'Select a station and press OK',
+    'save_failed': u'Could not save changes. Check free space.',
+    'playing': u'Playing   /   %s', 'resolving': u'Connecting to %s',
+    'play_failed': u'Could not play this station. Press OK to retry.',
+    'np_header': u'NOW PLAYING', 'np_wait': u'Waiting for track information',
+    'metadata_missing': u'No track information available',
+    'metadata_active': u'Stream metadata', 'metadata_network_active': u'Online metadata',
+    'red_exit': u'Exit', 'green_play': u'Play', 'yellow_fav': u'Favourites',
+    'blue_filter': u'Filters', 'menu_cfg': u'MENU   Options', 'info_details': u'INFO   Details',
+    'stations_online': u'Stations', 'station_desc_title': u'SELECTED', 'audio_title': u'SOUND',
+    'help': u'5   Reset     0   Colour', 'audio_help': u'5   Reset     0   Colour',
+    'audio_balance': u'Balance', 'audio_treble': u'Treble', 'audio_bass': u'Bass',
+    'audio_inactive': u'Setting saved. Control unavailable on this receiver.',
+    'balance_safe': u'Safe mode preserves the system volume balance.',
+    'skin_default': u'Studio (default)', 'theme_dark_premium': u'Mint', 'theme_blue_premium': u'Blue',
+    'about_intro': u'Internet radio for Enigma2. Press 2 to search, 8 to set a sleep timer and MENU to return to the playing station.',
+    'github_missing_ipk': u'No compatible package, SHA-256 or package manager available.',
+})
+
+
 def detect_system_language():
     try:
         if language is not None and hasattr(language, 'getLanguage'):
@@ -1319,33 +1366,29 @@ def extract_manifest_ipk_url(info):
     return text_type('')
 
 
-def is_playlist_like_url(url):
-    lower = to_text(url).strip().lower()
-    parsed = urlparse(lower)
-    path = parsed.path or lower
-    for ext in ('.pls', '.m3u', '.m3u8', '.asx', '.xspf'):
-        if path.endswith(ext) or ext + '?' in lower:
-            return True
-    return False
+def fetch_playlist(url):
+    request = Request(url, headers={"User-Agent": "NeoRadio/%s Enigma2" % PLUGIN_VERSION})
+    handle = urlopen(request, timeout=6)
+    try:
+        # Some directories redirect a .pls link straight to a live stream.
+        target = to_text(handle.geturl())
+        content_type = to_text(handle.info().get("Content-Type", "")).split(";")[0].lower()
+        if content_type in ("audio/mpeg", "audio/aac", "audio/aacp", "audio/ogg"):
+            return u"#EXT-X-STREAM-INF", target
+        return bytes_to_text(handle.read(65536)), target
+    finally:
+        handle.close()
 
 
 def fetch_text_url(url, timeout=8):
+    request = Request(url, headers={"User-Agent": "NeoRadio/%s Enigma2" % PLUGIN_VERSION})
+    handle = urlopen(request, timeout=timeout)
     try:
-        request = Request(to_text(url), headers={"User-Agent": "NeoRadio/%s Enigma2" % PLUGIN_VERSION})
-        handle = urlopen(request, timeout=timeout)
-        data = handle.read(65535)
-        try:
-            handle.close()
-        except Exception:
-            pass
-        if isinstance(data, binary_type):
-            try:
-                return data.decode("utf-8")
-            except Exception:
-                return data.decode("latin-1", "ignore")
-        return to_text(data)
-    except Exception:
-        return text_type("")
+        if urlparse(handle.geturl()).scheme.lower() != 'https':
+            raise ValueError("manifest must use HTTPS")
+        return bytes_to_text(handle.read(65535))
+    finally:
+        handle.close()
 
 
 def download_url_to_file(url, target_path, timeout=25, max_bytes=UPDATE_MAX_BYTES):
@@ -1360,6 +1403,8 @@ def download_url_to_file(url, target_path, timeout=25, max_bytes=UPDATE_MAX_BYTE
     tmp_path = to_text(target_path) + u'.part'
     try:
         response = urlopen(request, timeout=timeout)
+        if urlparse(response.geturl()).scheme.lower() != 'https':
+            raise ValueError('update redirect must use HTTPS')
         with open(tmp_path, 'wb') as handle:
             while True:
                 chunk = response.read(65536)
@@ -1457,64 +1502,67 @@ def validate_update_ipk(path, expected_version=None, expected_sha256=None):
     size = os.path.getsize(path)
     if size < 256 or size > UPDATE_MAX_BYTES:
         raise Exception('invalid update package size')
-    if expected_sha256:
-        expected = re.sub(r'[^0-9a-fA-F]', '', to_text(expected_sha256)).lower()
-        if len(expected) != 64:
-            raise Exception('invalid SHA-256 in manifest')
-        digest = hashlib.sha256()
-        with open(path, 'rb') as handle:
-            while True:
-                chunk = handle.read(65536)
-                if not chunk:
-                    break
-                digest.update(chunk)
-        if digest.hexdigest().lower() != expected:
-            raise Exception('SHA-256 mismatch')
+    if not expected_sha256:
+        raise ValueError('missing SHA-256')
+    expected = to_text(expected_sha256).strip().lower()
+    if len(expected) != 64:
+        raise Exception('invalid SHA-256 in manifest')
+    digest = hashlib.sha256()
+    with open(path, 'rb') as handle:
+        while True:
+            chunk = handle.read(65536)
+            if not chunk:
+                break
+            digest.update(chunk)
+    if digest.hexdigest().lower() != expected:
+        raise Exception('SHA-256 mismatch')
     fields = read_ipk_control(path)
     if fields.get('Package') != 'enigma2-plugin-extensions-neoradio':
         raise Exception('unexpected package name')
     version = to_text(fields.get('Version', '')).strip()
-    if expected_version and parse_version_tuple(version) != parse_version_tuple(expected_version):
+    if expected_version and version != to_text(expected_version).strip():
         raise Exception('package version does not match manifest')
     return fields
 
 
-def prepare_update_ipk(ipk_url, remote_version, expected_sha256=None):
-    try:
-        if os.path.exists(UPDATE_TEMP_IPK):
-            os.unlink(UPDATE_TEMP_IPK)
-    except Exception:
-        pass
-    downloaded_sha = download_url_to_file(ipk_url, UPDATE_TEMP_IPK, timeout=30, max_bytes=UPDATE_MAX_BYTES)
-    fields = validate_update_ipk(UPDATE_TEMP_IPK, remote_version, expected_sha256)
-    return {'sha256': downloaded_sha, 'fields': fields}
-
-
-def parse_playlist_content(text):
-    text = to_text(text).strip()
-    if not text:
-        return None
-    for line in text.splitlines():
-        line = to_text(line).strip()
-        if not line:
+def select_package(info):
+    for manager, suffix in (("opkg", "ipk"), ("dpkg", "deb")):
+        executable = next((path for path in ("/usr/bin/"+manager, "/bin/"+manager, "/usr/sbin/"+manager)
+                           if os.access(path, os.X_OK)), None)
+        if not executable:
             continue
-        if line.lower().startswith('file') and '=' in line:
-            candidate = line.split('=', 1)[1].strip()
-            if candidate.startswith('http'):
-                return candidate
-    for line in text.splitlines():
-        line = to_text(line).strip()
-        if not line or line.startswith('#'):
-            continue
-        if line.startswith('http'):
-            return line
-    match = re.search(r"href\s*=\s*['\"]([^'\"]+)['\"]", text, re.I)
-    if match:
-        return to_text(match.group(1)).strip()
-    match = re.search(r"(https?://[^\s'\"<>()]+)", text, re.I)
-    if match:
-        return to_text(match.group(1)).strip()
+        if suffix == "ipk":
+            url, digest = extract_manifest_ipk_url(info), info.get("sha256")
+        else:
+            url, digest = info.get("deb"), info.get("sha256_deb")
+        url, digest = to_text(url).strip(), to_text(digest).strip()
+        if not url.startswith("https://") or not re.match(r"^[0-9a-fA-F]{64}$", digest):
+            return None
+        return dict(manager=executable, suffix=suffix, url=url, sha256=digest, version=info["version"])
     return None
+
+
+def remove_download(path):
+    if path:
+        try:
+            if os.path.isfile(path):
+                os.unlink(path)
+            os.rmdir(os.path.dirname(path))
+        except OSError:
+            pass
+
+
+def prepare_update(info):
+    folder = tempfile.mkdtemp(prefix="neoradio-", dir="/tmp")
+    path = os.path.join(folder, "package." + info["suffix"])
+    try:
+        download_url_to_file(info["url"], path, timeout=30)
+        validate_update_ipk(path, info["version"], info["sha256"])
+        return path
+    except Exception:
+        remove_download(path)
+        raise
+
 
 def shorten_text(value, limit):
     value = to_text(value).strip()
@@ -1586,7 +1634,7 @@ def parse_icy_metadata_blob(blob):
     if not text:
         return {}
     result = {}
-    for key, value in re.findall(r"([A-Za-z0-9_]+)='([^']*)'", text):
+    for key, value in re.findall(r"([A-Za-z0-9_]+)='(.*?)'(?=;|$)", text, re.S):
         result[to_text(key).strip().lower()] = to_text(value).strip()
     if not result and u'StreamTitle=' in text:
         match = re.search(r"StreamTitle='([^']*)'", text)
@@ -1652,6 +1700,8 @@ def first_present_value(data, keys):
 def open_stream_request(url, timeout=NETWORK_META_TIMEOUT):
     if socket is None:
         raise Exception('socket unavailable')
+    if not radio.is_http(url):
+        raise ValueError("invalid ICY URL")
     parsed = urlparse(to_text(url))
     scheme = to_text(parsed.scheme or 'http').lower()
     host = to_text(parsed.hostname or '')
@@ -1666,11 +1716,8 @@ def open_stream_request(url, timeout=NETWORK_META_TIMEOUT):
         if scheme == 'https':
             if ssl is None:
                 raise Exception('ssl unavailable')
-            try:
-                context = ssl.create_default_context()
-                sock = context.wrap_socket(sock, server_hostname=host)
-            except Exception:
-                sock = ssl.wrap_socket(sock)
+            context = ssl.create_default_context()
+            sock = context.wrap_socket(sock, server_hostname=host)
         request = (
             'GET %s HTTP/1.0\r\n'
             'Host: %s\r\n'
@@ -1678,16 +1725,16 @@ def open_stream_request(url, timeout=NETWORK_META_TIMEOUT):
             'Icy-MetaData: 1\r\n'
             'Accept: */*\r\n'
             'Connection: close\r\n\r\n'
-        ) % (path, host, PLUGIN_VERSION)
+        ) % (path, parsed.netloc.rsplit("@", 1)[-1], PLUGIN_VERSION)
         try:
             sock.sendall(request.encode('utf-8'))
         except Exception:
             sock.sendall(binary_type(request))
         handle = sock.makefile('rb')
-        status_line = bytes_to_text(handle.readline()).strip()
+        status_line = bytes_to_text(handle.readline(8192)).strip()
         headers = {}
-        while True:
-            raw_line = handle.readline()
+        for _ in range(100):
+            raw_line = handle.readline(8192)
             if not raw_line or raw_line in (b'\r\n', b'\n'):
                 break
             line = bytes_to_text(raw_line).strip()
@@ -1734,6 +1781,8 @@ def fetch_icy_stream_metadata(url, timeout=NETWORK_META_TIMEOUT, redirects=2):
                     except Exception:
                         pass
                     continue
+            if status_code != 200:
+                raise ValueError("unexpected ICY response")
             meta = {
                 'source_kind': 'icy',
                 'stream_name': to_text(headers.get('icy-name', '')).strip(),
@@ -1880,11 +1929,17 @@ def service_ref_to_picon_key(service_ref):
 
 
 def image_size_tuple(path):
-    if not Image:
-        return (0, 0)
     try:
-        img = Image.open(path)
-        return img.size
+        # PNG dimensions are available even on receivers without python3-pillow.
+        with open(path, "rb") as handle:
+            header = handle.read(24)
+        if header.startswith(b"\x89PNG\r\n\x1a\n") and len(header) == 24:
+            import struct
+            return struct.unpack(">II", header[16:24])
+        if Image is not None:
+            with Image.open(path) as img:
+                return img.size
+        return (0, 0)
     except Exception:
         return (0, 0)
 
@@ -1905,212 +1960,36 @@ def is_usable_picon_image(path):
     return True
 
 
-def get_default_skin():
-    width = getDesktop(0).size().width()
-    if width >= 1920:
-        return """
-        <screen name="NeoRadioMain" position="center,center" size="1680,940" title="NeoRadio Online" backgroundColor="#00081418">
-            <eLabel position="0,0" size="1680,940" backgroundColor="#00081418" zPosition="0" />
-            <eLabel position="22,20" size="500,840" backgroundColor="#00101a2d" zPosition="0" />
-            <eLabel position="22,20" size="4,840" backgroundColor="#004b9ac8" zPosition="1" />
-            <eLabel position="542,20" size="4,600" backgroundColor="#004b9ac8" zPosition="1" />
-            <eLabel position="542,644" size="790,3" backgroundColor="#003a81ac" zPosition="2" />
-            <eLabel position="542,20" size="1116,600" backgroundColor="#00101a2d" zPosition="0" />
-            <eLabel position="736,404" size="520,132" backgroundColor="#00111d31" zPosition="1" />
-            <eLabel position="1412,164" size="224,224" backgroundColor="#00121f36" zPosition="1" />
-            <eLabel position="1412,402" size="224,96" backgroundColor="#00121f36" zPosition="1" />
-            <eLabel position="542,644" size="790,196" backgroundColor="#000d1626" zPosition="1" />
-            <eLabel position="1344,644" size="292,196" backgroundColor="#00121f36" zPosition="1" />
-            <eLabel position="1460,22" size="162,76" backgroundColor="#00131d2f" zPosition="1" />
-            <eLabel position="22,880" size="240,34" backgroundColor="#00a32020" zPosition="0" />
-            <eLabel position="282,880" size="240,34" backgroundColor="#001c7f39" zPosition="0" />
-            <eLabel position="542,880" size="240,34" backgroundColor="#00b99211" zPosition="0" />
-            <eLabel position="802,880" size="240,34" backgroundColor="#001d4fc9" zPosition="0" />
-            <eLabel position="1062,880" size="280,34" backgroundColor="#00303a4d" zPosition="0" />
-            <eLabel position="1362,880" size="296,34" backgroundColor="#00434b5b" zPosition="0" />
-
-            <widget name="list_title" position="42,34" size="440,38" font="Regular;30" foregroundColor="#00ffffff" backgroundColor="#00101a2d" transparent="0" zPosition="2" />
-            <widget name="station_list" position="42,82" size="460,656" scrollbarMode="showOnDemand" itemHeight="40" font="Regular;30" foregroundColor="#00ffffff" foregroundColorSelected="#00081418" backgroundColor="#00101a2d" backgroundColorSelected="#0065c4ff" transparent="0" zPosition="2" />
-            <widget name="filter_label" position="42,748" size="460,28" font="Regular;22" foregroundColor="#0065c4ff" backgroundColor="#00101a2d" transparent="0" zPosition="2" />
-            <widget name="search_label" position="42,778" size="460,26" font="Regular;22" foregroundColor="#00ffd27d" backgroundColor="#00101a2d" transparent="0" zPosition="2" />
-            <widget name="help_label" position="42,808" size="460,44" font="Regular;20" foregroundColor="#00d7deeb" backgroundColor="#00101a2d" transparent="0" zPosition="2" />
-
-            <widget name="header_title" position="570,34" size="360,40" font="Regular;34" foregroundColor="#00ffffff" backgroundColor="#00101a2d" transparent="0" zPosition="2" />
-            <widget name="clock_label" position="1090,34" size="340,34" font="Regular;24" foregroundColor="#0065c4ff" backgroundColor="#00101a2d" halign="right" transparent="0" zPosition="2" />
-            <widget name="status_label" position="570,82" size="620,32" font="Regular;26" foregroundColor="#001eff6b" backgroundColor="#00101a2d" transparent="0" zPosition="2" />
-            <widget name="visualizer_label" position="1200,82" size="224,32" font="Regular;24" foregroundColor="#00ffd27d" backgroundColor="#00101a2d" halign="right" transparent="0" zPosition="2" />
-            <widget name="picon" position="1468,28" size="146,64" alphatest="blend" zPosition="2" />
-
-            <widget name="station_name" position="570,136" size="770,48" font="Regular;40" foregroundColor="#00ffffff" backgroundColor="#00101a2d" transparent="0" zPosition="2" />
-            <widget name="station_meta" position="570,192" size="770,34" font="Regular;26" foregroundColor="#008fd3ff" backgroundColor="#00101a2d" transparent="0" zPosition="2" />
-            <widget name="station_url" position="570,232" size="770,28" font="Regular;20" foregroundColor="#00b5bfd1" backgroundColor="#00101a2d" transparent="0" zPosition="2" />
-            <widget name="station_desc_title" position="570,270" size="220,30" font="Regular;28" foregroundColor="#00ffd27d" backgroundColor="#00101a2d" transparent="0" zPosition="2" />
-            <widget name="station_desc" position="570,308" size="760,78" font="Regular;22" foregroundColor="#00edf2fa" backgroundColor="#00101a2d" transparent="0" zPosition="2" />
-            <widget name="station_extra" position="570,390" size="760,24" font="Regular;18" foregroundColor="#008fd3ff" backgroundColor="#00101a2d" transparent="0" zPosition="2" />
-            <widget name="hero_clock" position="752,426" size="488,70" font="Regular;68" foregroundColor="#00f3fbff" backgroundColor="#00111d31" halign="center" transparent="0" zPosition="3" />
-            <widget name="hero_date" position="752,500" size="488,30" font="Regular;23" foregroundColor="#00ffd27d" backgroundColor="#00111d31" halign="center" transparent="0" zPosition="3" />
-            <widget name="cover" position="1418,170" size="212,206" alphatest="blend" zPosition="2" />
-            <widget name="spectrum_title" position="1434,406" size="180,24" font="Regular;22" foregroundColor="#00ffd27d" backgroundColor="#00121f36" halign="center" transparent="0" zPosition="2" />
-            <widget name="spectrum_label" position="1428,438" size="192,46" font="Regular;36" foregroundColor="#0075e59b" backgroundColor="#00121f36" halign="center" transparent="0" zPosition="2" />
-
-            <widget name="audio_title" position="570,532" size="430,26" font="Regular;22" foregroundColor="#00ffd27d" backgroundColor="#00101a2d" transparent="0" zPosition="2" />
-            <widget name="audio_balance_card" position="570,562" size="330,62" alphatest="blend" zPosition="3" />
-            <widget name="audio_treble_card" position="920,562" size="330,62" alphatest="blend" zPosition="3" />
-            <widget name="audio_bass_card" position="1270,562" size="330,62" alphatest="blend" zPosition="3" />
-            <widget name="audio_balance_title" position="0,0" size="1,1" font="Regular;1" foregroundColor="#00000000" backgroundColor="#00000000" transparent="0" zPosition="0" />
-            <widget name="audio_balance" position="0,0" size="1,1" font="Regular;1" foregroundColor="#00000000" backgroundColor="#00000000" transparent="0" zPosition="0" />
-            <widget name="audio_balance_help" position="588,626" size="296,16" font="Regular;15" foregroundColor="#00b5bfd1" backgroundColor="#00101a2d" halign="center" transparent="0" zPosition="2" />
-            <widget name="audio_treble_title" position="0,0" size="1,1" font="Regular;1" foregroundColor="#00000000" backgroundColor="#00000000" transparent="0" zPosition="0" />
-            <widget name="audio_treble" position="0,0" size="1,1" font="Regular;1" foregroundColor="#00000000" backgroundColor="#00000000" transparent="0" zPosition="0" />
-            <widget name="audio_treble_help" position="938,626" size="296,16" font="Regular;15" foregroundColor="#00b5bfd1" backgroundColor="#00101a2d" halign="center" transparent="0" zPosition="2" />
-            <widget name="audio_bass_title" position="0,0" size="1,1" font="Regular;1" foregroundColor="#00000000" backgroundColor="#00000000" transparent="0" zPosition="0" />
-            <widget name="audio_bass" position="0,0" size="1,1" font="Regular;1" foregroundColor="#00000000" backgroundColor="#00000000" transparent="0" zPosition="0" />
-            <widget name="audio_bass_help" position="1288,626" size="296,16" font="Regular;15" foregroundColor="#00b5bfd1" backgroundColor="#00101a2d" halign="center" transparent="0" zPosition="2" />
-            <widget name="audio_help" position="0,0" size="1,1" font="Regular;1" foregroundColor="#00000000" backgroundColor="#00000000" transparent="0" zPosition="0" />
-
-            <widget name="np_header" position="570,660" size="300,30" font="Regular;28" foregroundColor="#00ffd27d" backgroundColor="#000d1626" transparent="0" zPosition="2" />
-            <widget name="np_title" position="570,700" size="730,32" font="Regular;25" foregroundColor="#00ffffff" backgroundColor="#000d1626" transparent="0" zPosition="2" />
-            <widget name="np_artist" position="570,734" size="730,30" font="Regular;23" foregroundColor="#008fd3ff" backgroundColor="#000d1626" transparent="0" zPosition="2" />
-            <widget name="np_album" position="570,768" size="730,30" font="Regular;23" foregroundColor="#00c4d5ee" backgroundColor="#000d1626" transparent="0" zPosition="2" />
-            <widget name="np_status" position="570,802" size="730,26" font="Regular;21" foregroundColor="#001eff6b" backgroundColor="#000d1626" transparent="0" zPosition="2" />
-            <widget name="footer_brand" position="570,832" size="230,24" font="Regular;20" foregroundColor="#00ffd27d" backgroundColor="#000d1626" transparent="0" zPosition="2" />
-            <widget name="footer_label" position="808,832" size="492,24" font="Regular;18" foregroundColor="#00b5bfd1" backgroundColor="#000d1626" transparent="0" zPosition="2" />
-            <widget name="picon_large_title" position="1362,660" size="256,24" font="Regular;22" foregroundColor="#00ffd27d" backgroundColor="#00121f36" halign="center" transparent="0" zPosition="2" />
-            <widget name="picon_large" position="1372,696" size="236,128" alphatest="blend" zPosition="2" />
-
-            <widget name="key_red" position="22,882" size="240,30" font="Regular;24" foregroundColor="#00ffffff" backgroundColor="#00a32020" halign="center" valign="center" zPosition="2" />
-            <widget name="key_green" position="282,882" size="240,30" font="Regular;24" foregroundColor="#00ffffff" backgroundColor="#001c7f39" halign="center" valign="center" zPosition="2" />
-            <widget name="key_yellow" position="542,882" size="240,30" font="Regular;24" foregroundColor="#00131b25" backgroundColor="#00b99211" halign="center" valign="center" zPosition="2" />
-            <widget name="key_blue" position="802,882" size="240,30" font="Regular;24" foregroundColor="#00ffffff" backgroundColor="#001d4fc9" halign="center" valign="center" zPosition="2" />
-            <widget name="key_menu" position="1062,882" size="280,30" font="Regular;24" foregroundColor="#00ffffff" backgroundColor="#00303a4d" halign="center" valign="center" zPosition="2" />
-            <widget name="key_info" position="1362,882" size="296,30" font="Regular;24" foregroundColor="#00ffffff" backgroundColor="#00434b5b" halign="center" valign="center" zPosition="2" />
-
-            <eLabel position="22,918" size="1636,2" backgroundColor="#003a81ac" zPosition="1" />
-            <widget name="credits_footer" position="28,922" size="1624,16" font="Regular;16" foregroundColor="#0096cceb" backgroundColor="#00081418" halign="center" transparent="0" zPosition="2" />
-
-            <widget name="saver_bg" position="0,0" size="1680,940" font="Regular;1" foregroundColor="#00000000" backgroundColor="#00060d16" transparent="0" zPosition="10" />
-            <widget name="saver_picon" position="1260,690" size="260,120" alphatest="blend" zPosition="12" />
-            <widget name="saver_station" position="160,764" size="1040,52" font="Regular;40" foregroundColor="#00ffffff" backgroundColor="#00060d16" halign="left" transparent="0" zPosition="12" />
-            <widget name="saver_hint" position="160,822" size="1040,28" font="Regular;22" foregroundColor="#00ffd27d" backgroundColor="#00060d16" halign="left" transparent="0" zPosition="12" />
-            <widget name="saver_clock" position="620,250" size="460,86" font="Regular;72" foregroundColor="#00d8ecff" backgroundColor="#00060d16" halign="center" transparent="0" zPosition="12" />
-            <widget name="saver_date" position="620,346" size="460,34" font="Regular;24" foregroundColor="#00ffffff" backgroundColor="#00060d16" halign="center" transparent="0" zPosition="12" />
-        </screen>
-        """
-    return """
-    <screen name="NeoRadioMain" position="center,center" size="1180,660" title="NeoRadio Online" backgroundColor="#00081418">
-        <eLabel position="0,0" size="1180,660" backgroundColor="#00081418" zPosition="0" />
-        <eLabel position="20,20" size="420,560" backgroundColor="#00101a2d" zPosition="0" />
-        <eLabel position="20,20" size="3,560" backgroundColor="#004b9ac8" zPosition="1" />
-        <eLabel position="460,20" size="3,400" backgroundColor="#004b9ac8" zPosition="1" />
-        <eLabel position="460,434" size="400,2" backgroundColor="#003a81ac" zPosition="1" />
-        <eLabel position="460,20" size="700,400" backgroundColor="#00101a2d" zPosition="0" />
-        <eLabel position="606,220" size="340,110" backgroundColor="#00111d31" zPosition="1" />
-        <eLabel position="934,104" size="176,176" backgroundColor="#00121f36" zPosition="1" />
-        <eLabel position="934,294" size="176,74" backgroundColor="#00121f36" zPosition="1" />
-        <eLabel position="882,444" size="258,134" backgroundColor="#00121f36" zPosition="1" />
-        <eLabel position="962,16" size="138,62" backgroundColor="#00131d2f" zPosition="1" />
-        <eLabel position="20,614" size="140,24" backgroundColor="#00a32020" zPosition="0" />
-        <eLabel position="170,614" size="140,24" backgroundColor="#001c7f39" zPosition="0" />
-        <eLabel position="320,614" size="140,24" backgroundColor="#00b99211" zPosition="0" />
-        <eLabel position="470,614" size="140,24" backgroundColor="#001d4fc9" zPosition="0" />
-        <eLabel position="620,614" size="220,24" backgroundColor="#00303a4d" zPosition="0" />
-        <eLabel position="850,614" size="220,24" backgroundColor="#00434b5b" zPosition="0" />
-
-        <widget name="list_title" position="36,28" size="320,24" font="Regular;22" foregroundColor="#00ffffff" backgroundColor="#00101a2d" transparent="0" zPosition="2" />
-        <widget name="station_list" position="36,64" size="388,430" scrollbarMode="showOnDemand" itemHeight="28" font="Regular;22" foregroundColor="#00ffffff" foregroundColorSelected="#00081418" backgroundColor="#00101a2d" backgroundColorSelected="#0065c4ff" transparent="0" zPosition="2" />
-        <widget name="filter_label" position="36,500" size="388,20" font="Regular;17" foregroundColor="#0065c4ff" backgroundColor="#00101a2d" transparent="0" zPosition="2" />
-        <widget name="search_label" position="36,522" size="388,20" font="Regular;17" foregroundColor="#00ffd27d" backgroundColor="#00101a2d" transparent="0" zPosition="2" />
-        <widget name="help_label" position="36,544" size="388,30" font="Regular;15" foregroundColor="#00d7deeb" backgroundColor="#00101a2d" transparent="0" zPosition="2" />
-
-        <widget name="header_title" position="486,26" size="250,28" font="Regular;24" foregroundColor="#00ffffff" backgroundColor="#00101a2d" transparent="0" zPosition="2" />
-        <widget name="clock_label" position="780,26" size="216,24" font="Regular;18" foregroundColor="#0065c4ff" backgroundColor="#00101a2d" halign="right" transparent="0" zPosition="2" />
-        <widget name="status_label" position="486,56" size="346,24" font="Regular;20" foregroundColor="#001eff6b" backgroundColor="#00101a2d" transparent="0" zPosition="2" />
-        <widget name="visualizer_label" position="834,56" size="120,24" font="Regular;18" foregroundColor="#00ffd27d" backgroundColor="#00101a2d" halign="right" transparent="0" zPosition="2" />
-        <widget name="picon" position="972,20" size="118,50" alphatest="blend" zPosition="2" />
-
-        <widget name="station_name" position="486,92" size="404,32" font="Regular;28" foregroundColor="#00ffffff" backgroundColor="#00101a2d" transparent="0" zPosition="2" />
-        <widget name="station_meta" position="486,126" size="404,22" font="Regular;20" foregroundColor="#008fd3ff" backgroundColor="#00101a2d" transparent="0" zPosition="2" />
-        <widget name="station_url" position="486,152" size="404,18" font="Regular;14" foregroundColor="#00b5bfd1" backgroundColor="#00101a2d" transparent="0" zPosition="2" />
-        <widget name="station_desc_title" position="486,176" size="160,22" font="Regular;20" foregroundColor="#00ffd27d" backgroundColor="#00101a2d" transparent="0" zPosition="2" />
-        <widget name="station_desc" position="486,202" size="404,48" font="Regular;16" foregroundColor="#00edf2fa" backgroundColor="#00101a2d" transparent="0" zPosition="2" />
-        <widget name="station_extra" position="486,254" size="404,18" font="Regular;13" foregroundColor="#008fd3ff" backgroundColor="#00101a2d" transparent="0" zPosition="2" />
-        <widget name="hero_clock" position="590,266" size="344,38" font="Regular;40" foregroundColor="#00f3fbff" backgroundColor="#00111d31" halign="center" transparent="0" zPosition="3" />
-        <widget name="hero_date" position="590,306" size="344,18" font="Regular;16" foregroundColor="#00ffd27d" backgroundColor="#00111d31" halign="center" transparent="0" zPosition="3" />
-        <widget name="cover" position="940,112" size="164,160" alphatest="blend" zPosition="2" />
-        <widget name="spectrum_title" position="954,304" size="136,16" font="Regular;15" foregroundColor="#00ffd27d" backgroundColor="#00121f36" halign="center" transparent="0" zPosition="2" />
-        <widget name="spectrum_label" position="946,326" size="152,28" font="Regular;24" foregroundColor="#0075e59b" backgroundColor="#00121f36" halign="center" transparent="0" zPosition="2" />
-
-        <widget name="audio_title" position="486,336" size="320,16" font="Regular;15" foregroundColor="#00ffd27d" backgroundColor="#00101a2d" transparent="0" zPosition="2" />
-        <widget name="audio_balance_card" position="486,358" size="196,44" alphatest="blend" zPosition="3" />
-        <widget name="audio_treble_card" position="694,358" size="196,44" alphatest="blend" zPosition="3" />
-        <widget name="audio_bass_card" position="902,358" size="196,44" alphatest="blend" zPosition="3" />
-        <widget name="audio_balance_title" position="0,0" size="1,1" font="Regular;1" foregroundColor="#00000000" backgroundColor="#00000000" transparent="0" zPosition="0" />
-        <widget name="audio_balance" position="0,0" size="1,1" font="Regular;1" foregroundColor="#00000000" backgroundColor="#00000000" transparent="0" zPosition="0" />
-        <widget name="audio_balance_help" position="490,406" size="188,12" font="Regular;11" foregroundColor="#00b5bfd1" backgroundColor="#00101a2d" halign="center" transparent="0" zPosition="2" />
-        <widget name="audio_treble_title" position="0,0" size="1,1" font="Regular;1" foregroundColor="#00000000" backgroundColor="#00000000" transparent="0" zPosition="0" />
-        <widget name="audio_treble" position="0,0" size="1,1" font="Regular;1" foregroundColor="#00000000" backgroundColor="#00000000" transparent="0" zPosition="0" />
-        <widget name="audio_treble_help" position="698,406" size="188,12" font="Regular;11" foregroundColor="#00b5bfd1" backgroundColor="#00101a2d" halign="center" transparent="0" zPosition="2" />
-        <widget name="audio_bass_title" position="0,0" size="1,1" font="Regular;1" foregroundColor="#00000000" backgroundColor="#00000000" transparent="0" zPosition="0" />
-        <widget name="audio_bass" position="0,0" size="1,1" font="Regular;1" foregroundColor="#00000000" backgroundColor="#00000000" transparent="0" zPosition="0" />
-        <widget name="audio_bass_help" position="906,406" size="188,12" font="Regular;11" foregroundColor="#00b5bfd1" backgroundColor="#00101a2d" halign="center" transparent="0" zPosition="2" />
-        <widget name="audio_help" position="0,0" size="1,1" font="Regular;1" foregroundColor="#00000000" backgroundColor="#00000000" transparent="0" zPosition="0" />
-
-        <widget name="np_header" position="486,440" size="220,20" font="Regular;19" foregroundColor="#00ffd27d" backgroundColor="#000d1626" transparent="0" zPosition="2" />
-        <widget name="np_title" position="486,468" size="396,20" font="Regular;17" foregroundColor="#00ffffff" backgroundColor="#000d1626" transparent="0" zPosition="2" />
-        <widget name="np_artist" position="486,492" size="396,20" font="Regular;17" foregroundColor="#008fd3ff" backgroundColor="#000d1626" transparent="0" zPosition="2" />
-        <widget name="np_album" position="486,516" size="396,20" font="Regular;17" foregroundColor="#00c4d5ee" backgroundColor="#000d1626" transparent="0" zPosition="2" />
-        <widget name="np_status" position="486,540" size="396,18" font="Regular;15" foregroundColor="#001eff6b" backgroundColor="#000d1626" transparent="0" zPosition="2" />
-        <widget name="footer_brand" position="486,560" size="136,16" font="Regular;13" foregroundColor="#00ffd27d" backgroundColor="#000d1626" transparent="0" zPosition="2" />
-        <widget name="footer_label" position="626,560" size="256,16" font="Regular;12" foregroundColor="#00b5bfd1" backgroundColor="#000d1626" transparent="0" zPosition="2" />
-        <widget name="picon_large_title" position="904,440" size="214,16" font="Regular;16" foregroundColor="#00ffd27d" backgroundColor="#00121f36" halign="center" transparent="0" zPosition="2" />
-        <widget name="picon_large" position="918,466" size="186,100" alphatest="blend" zPosition="2" />
-
-        <widget name="key_red" position="20,614" size="140,24" font="Regular;18" foregroundColor="#00ffffff" backgroundColor="#00a32020" halign="center" valign="center" zPosition="2" />
-        <widget name="key_green" position="170,614" size="140,24" font="Regular;18" foregroundColor="#00ffffff" backgroundColor="#001c7f39" halign="center" valign="center" zPosition="2" />
-        <widget name="key_yellow" position="320,614" size="140,24" font="Regular;18" foregroundColor="#00131b25" backgroundColor="#00b99211" halign="center" valign="center" zPosition="2" />
-        <widget name="key_blue" position="470,614" size="140,24" font="Regular;18" foregroundColor="#00ffffff" backgroundColor="#001d4fc9" halign="center" valign="center" zPosition="2" />
-        <widget name="key_menu" position="620,614" size="220,24" font="Regular;18" foregroundColor="#00ffffff" backgroundColor="#00303a4d" halign="center" valign="center" zPosition="2" />
-        <widget name="key_info" position="850,614" size="220,24" font="Regular;18" foregroundColor="#00ffffff" backgroundColor="#00434b5b" halign="center" valign="center" zPosition="2" />
-
-        <eLabel position="20,642" size="1050,2" backgroundColor="#003a81ac" zPosition="1" />
-        <widget name="credits_footer" position="24,645" size="1042,14" font="Regular;12" foregroundColor="#0096cceb" backgroundColor="#00081418" halign="center" transparent="0" zPosition="2" />
-
-        <widget name="saver_bg" position="0,0" size="1180,660" font="Regular;1" foregroundColor="#00000000" backgroundColor="#00060d16" transparent="0" zPosition="10" />
-        <widget name="saver_picon" position="870,476" size="180,90" alphatest="blend" zPosition="12" />
-        <widget name="saver_station" position="80,544" size="720,28" font="Regular;22" foregroundColor="#00ffffff" backgroundColor="#00060d16" halign="left" transparent="0" zPosition="12" />
-        <widget name="saver_hint" position="80,576" size="720,20" font="Regular;16" foregroundColor="#00ffd27d" backgroundColor="#00060d16" halign="left" transparent="0" zPosition="12" />
-        <widget name="saver_clock" position="368,176" size="300,40" font="Regular;34" foregroundColor="#00d8ecff" backgroundColor="#00060d16" halign="center" transparent="0" zPosition="12" />
-        <widget name="saver_date" position="368,222" size="300,18" font="Regular;16" foregroundColor="#00ffffff" backgroundColor="#00060d16" halign="center" transparent="0" zPosition="12" />
-    </screen>
-    """
-
-
-
-def build_themed_skin(theme):
-    # Retro and Future are independent screens, not recolors of default skin.
-    # In case of missing artwork (e.g. incomplete installation), recover safely.
-    try:
-        from Plugins.Extensions.NeoRadio.skin_layouts import create_theme_skin
-        fhd = getDesktop(0).size().width() >= 1920
-        filename = 'skin_%s_%s.png' % (theme, 'fhd' if fhd else 'hd')
-        asset_path = os.path.join(SKIN_ASSET_DIR, filename)
-        if not os.path.isfile(asset_path):
-            raise IOError('missing skin artwork: %s' % filename)
-        return create_theme_skin(theme, fhd, SKIN_ASSET_DIR)
-    except Exception as error:
-        try:
-            print('[NeoRadio] themed skin unavailable: %s' % to_text(error))
-        except Exception:
-            pass
-        return get_default_skin()
-
-
 def get_skin(theme=None):
-    theme_value = get_skin_theme_value() if theme is None else to_text(theme).strip().lower()
-    if theme_value in ('retro', 'future'):
-        return build_themed_skin(theme_value)
-    return get_default_skin()
+    from .skin_layouts import create_theme_skin
+    theme = theme or get_skin_theme_value()
+    fhd = getDesktop(0).size().width() >= 1920
+    if theme in ("future", "retro"):
+        filename = 'skin_%s_%s.png' % (theme, 'fhd' if fhd else 'hd')
+        if not os.path.isfile(os.path.join(SKIN_ASSET_DIR, filename)):
+            theme = "default"
+    return create_theme_skin(theme, fhd, SKIN_ASSET_DIR)
 
+
+class SingleLine(Label):
+    """Ellipsize using the current Enigma2 skin font when metrics are available."""
+    def setText(self, text):
+        text = to_text(text)
+        instance = getattr(self, 'instance', None)
+        if instance is not None:
+            if getattr(self, '_last_text', None) == text:
+                return
+            self._last_text = text
+            try:
+                def measure(candidate):
+                    instance.setText(candidate)
+                    return instance.calculateSize().width()
+                text = radio.fit_text(text, instance.size().width() - 3, measure)
+            except Exception:
+                text = u" ".join(text[:512].split())
+        Label.setText(self, text)
+        if instance is not None:
+            instance.setText(text)
 
 
 def get_about_skin():
@@ -2190,11 +2069,26 @@ class NeoRadioAbout(Screen):
 # The legacy standalone NeoRadioSaver class was removed in 3.0.0.
 # The active screensaver is the lightweight overlay managed by NeoRadioMain.
 
+_kept_service = None
+
+
+def same_service(a, b):
+    if a is None or b is None:
+        return False
+    try:
+        return a.toString() == b.toString()
+    except Exception:
+        return a == b
+
+
 class NeoRadioMain(Screen):
     skin = ""
 
     def __init__(self, session):
-        self.skin = get_skin()
+        self.theme = get_skin_theme_value()
+        self.skin = get_skin(self.theme)
+        if '<ePixmap' not in self.skin:
+            self.theme = "default"
         Screen.__init__(self, session)
         self.session = session
         self.setTitle(PLUGIN_TITLE)
@@ -2208,9 +2102,16 @@ class NeoRadioMain(Screen):
         self.filtered_stations = []
         self.previous_service = self.session.nav.getCurrentlyPlayingServiceReference()
         self.current_service = None
-        self.visualizer_frames = [u"[▁▂▃▄▅]", u"[▂▄▆▃▅]", u"[▄▇▅▂▆]", u"[▆▃▇▅▂]", u"[▇▅▃▆▂]", u"[▅▂▄▇▆]", u"[▃▄▂▅▇]", u"[▂▅▇▄▃]"]
-        self.spectrum_frames = [u"▁▃▆▂▅▇", u"▂▄▇▃▆▅", u"▄▆▃▇▅▂", u"▆▂▅▄▇▃", u"▇▄▂▆▃▅", u"▅▇▄▃▂▆", u"▃▅▇▂▄▆", u"▂▃▅▇▆▁"]
-        self.visualizer_idx = 0
+        self.started_at = None
+        self.sleep_deadline = None
+        self.closed_radio = False
+        self.refreshing = False
+        self.play_id = 0
+        self.resolver = None
+        self.pending_play = None
+        self.play_result = None
+        self.pixmap_paths = {}
+        self.pixmap_boxes = {}
         self.current_cover_path = DEFAULT_COVER
         self.current_picon_path = DEFAULT_PICON
         self.last_meta_blob = text_type("")
@@ -2219,7 +2120,10 @@ class NeoRadioMain(Screen):
         self.bouquet_picon_name_map = None
         self.bouquet_service_map = None
         self.playing_station_data = None
-        self.playlist_cache = {}
+        self.playing_url = None
+        self.silenced = False
+        self.service_problem = None
+        self.pending_start = None
         self.remote_picon_cache = {}
         self.remote_picon_discovery_cache = {}
         self.remote_picon_worker_id = 0
@@ -2234,8 +2138,8 @@ class NeoRadioMain(Screen):
         self.github_check_error = None
         self.network_meta = {}
         self.network_meta_worker_id = 0
+        self.network_result = None
         self.network_meta_last_update = 0
-        self.footer_mode = "default"
         self.saver_visible = False
         self.saver_clock_x = 0
         self.saver_clock_y = 0
@@ -2245,74 +2149,19 @@ class NeoRadioMain(Screen):
         self.audio_treble_value = self.get_config_audio_value("audio_treble", 0)
         self.audio_bass_value = self.get_config_audio_value("audio_bass", 0)
         self.audio_master_volume = None
+        self.audio_initialized = False
         self.audio_last_left = None
         self.audio_last_right = None
-        self.audio_active_control = None
-        self.audio_active_until = 0
-        self.audio_anim_frame = 0
-
-        self["list_title"] = Label(text_type(""))
-        self["header_title"] = Label(text_type(""))
-        self["filter_label"] = Label(text_type(""))
-        self["search_label"] = Label(text_type(""))
-        self["help_label"] = Label(text_type(""))
-        self["status_label"] = Label(text_type(""))
-        self["clock_label"] = Label(text_type(""))
-        self["hero_clock"] = Label(text_type(""))
-        self["hero_date"] = Label(text_type(""))
-        self["visualizer_label"] = Label(text_type(""))
-        self["audio_title"] = Label(text_type(""))
-        self["audio_balance_card"] = Pixmap()
-        self["audio_treble_card"] = Pixmap()
-        self["audio_bass_card"] = Pixmap()
-        self["audio_balance_title"] = Label(text_type(""))
-        self["audio_balance"] = Label(text_type(""))
-        self["audio_balance_help"] = Label(text_type(""))
-        self["audio_treble_title"] = Label(text_type(""))
-        self["audio_treble"] = Label(text_type(""))
-        self["audio_treble_help"] = Label(text_type(""))
-        self["audio_bass_title"] = Label(text_type(""))
-        self["audio_bass"] = Label(text_type(""))
-        self["audio_bass_help"] = Label(text_type(""))
-        self["audio_help"] = Label(text_type(""))
-        self["credits_footer"] = Label(u"NeoRadio %s   |   Paweł Pawełek   |   AIO Team   |   Enigma2" % PLUGIN_VERSION)
-        self["footer_brand"] = Label(text_type(""))
-        self["footer_label"] = Label(text_type(""))
-        self["station_name"] = Label(u"-")
-        self["station_meta"] = Label(u"-")
-        self["station_url"] = Label(text_type(""))
-        self["station_desc_title"] = Label(text_type(""))
-        self["station_desc"] = Label(tr("nothing_to_show"))
-        self["station_extra"] = Label(text_type(""))
-        self["spectrum_title"] = Label(text_type(""))
-        self["spectrum_label"] = Label(u"▁▂▃▄▅")
-        self["np_header"] = Label(text_type(""))
-        self["np_title"] = Label(text_type(""))
-        self["np_artist"] = Label(text_type(""))
-        self["np_album"] = Label(text_type(""))
-        self["np_status"] = Label(text_type(""))
-        self["key_red"] = Label(text_type(""))
-        self["key_green"] = Label(text_type(""))
-        self["key_yellow"] = Label(text_type(""))
-        self["key_blue"] = Label(text_type(""))
-        self["key_menu"] = Label(text_type(""))
-        self["key_info"] = Label(text_type(""))
-        self["station_list"] = MenuList([])
-        # Live information shown in the Future concept's stat capsules.
-        # These are harmless unused sources in the unmodified default skin.
-        self["detail_bitrate"] = Label(text_type(""))
-        self["detail_country"] = Label(text_type(""))
-        self["detail_favorite"] = Label(text_type(""))
-        self["cover"] = Pixmap()
-        self["picon"] = Pixmap()
-        self["picon_large_title"] = Label(text_type(""))
-        self["picon_large"] = Pixmap()
-        self["saver_bg"] = Label(text_type(""))
-        self["saver_clock"] = Label(text_type(""))
-        self["saver_date"] = Label(text_type(""))
-        self["saver_station"] = Label(text_type(""))
-        self["saver_hint"] = Label(tr("screensaver_hint"))
-        self["saver_picon"] = Pixmap()
+        # Register only components that actually exist in this skin.
+        for name in re.findall(r'<widget [^>]*?name="([^"]+)"', self.skin):
+            if name in ("cover", "picon", "saver_picon"):
+                self[name] = Pixmap()
+            elif name == "station_list":
+                self[name] = MenuList([])
+            elif name.endswith("_card"):
+                self[name] = ProgressBar()
+            else:
+                self[name] = SingleLine(u"")
 
         try:
             self["station_list"].onSelectionChanged.append(self.on_selection_changed)
@@ -2339,6 +2188,8 @@ class NeoRadioMain(Screen):
                 "down": self.move_down,
                 "left": self.page_up,
                 "right": self.page_down,
+                "2": self.open_search,
+                "8": self.choose_sleep,
                 "1": self.audio_balance_left,
                 "3": self.audio_balance_right,
                 "4": self.audio_treble_down,
@@ -2364,11 +2215,11 @@ class NeoRadioMain(Screen):
             self.saver_timer.callback.append(self.on_screensaver_timeout)
         except Exception:
             self.saver_timer_conn = self.saver_timer.timeout.connect(self.on_screensaver_timeout)
-        self.audio_anim_timer = eTimer()
+        self.play_timer = eTimer()
         try:
-            self.audio_anim_timer.callback.append(self.on_audio_anim_timer)
+            self.play_timer.callback.append(self.poll_playlist)
         except Exception:
-            self.audio_anim_timer_conn = self.audio_anim_timer.timeout.connect(self.on_audio_anim_timer)
+            self.play_timer_conn = self.play_timer.timeout.connect(self.poll_playlist)
         self.rb_auto_timer = eTimer()
         try:
             self.rb_auto_timer.callback.append(self.on_radio_browser_auto_timer)
@@ -2406,35 +2257,18 @@ class NeoRadioMain(Screen):
         self.last_activity_ts = time.time()
         self.saver_open = False
         self.saver_deadline = 0
+        if iPlayableService is not None and hasattr(self.session.nav, "event"):
+            self.session.nav.event.append(self.playback_event)
+        self.onClose.append(self.shutdown)
         self.onLayoutFinish.append(self.on_layout_ready)
         self.apply_language()
 
-    def set_footer_default(self):
-        self.footer_mode = 'default'
-        self["footer_brand"].setText(tr('by_author'))
-        self["footer_label"].setText(PROJECT_URL)
-
-    def source_label_from_kind(self, kind):
-        kind = to_text(kind).strip().lower()
-        if kind == 'icy':
-            return tr('metadata_source_icy')
-        if kind == 'endpoint':
-            return tr('metadata_source_endpoint')
-        if kind == 'hybrid':
-            return tr('metadata_source_hybrid')
-        return tr('metadata_source_service')
-
-    def set_footer_metadata(self, kind, detail_text):
-        detail_text = shorten_text(detail_text, 94 if self.is_fhd else 54)
-        self.footer_mode = 'metadata'
-        self["footer_brand"].setText(self.source_label_from_kind(kind))
-        self["footer_label"].setText(detail_text)
-
     def reset_network_metadata(self):
+        self.network_meta_worker_id += 1
+        self.service_metadata_at = None
+        self.network_result = None
         self.network_meta = {}
         self.network_meta_last_update = 0
-        self.network_meta_worker_id += 1
-        self.set_footer_default()
 
     def start_network_metadata_worker(self, station, stream_url):
         self.reset_network_metadata()
@@ -2453,19 +2287,24 @@ class NeoRadioMain(Screen):
             pass
 
     def network_metadata_worker(self, worker_id, station, stream_url):
-        for _ in range(120):
-            if self.network_meta_worker_id != worker_id:
-                return
-            payload = fetch_station_network_metadata(station, stream_url)
-            if self.network_meta_worker_id != worker_id:
+        # Give native playback a chance to deliver tags before opening another stream.
+        time.sleep(2)
+        while getattr(self, "network_meta_worker_id", -1) == worker_id:
+            try:
+                if self.service_metadata_at and now() - self.service_metadata_at < 5:
+                    payload = {}
+                else:
+                    payload = fetch_station_network_metadata(station, stream_url)
+            except Exception:
+                payload = {}
+            if getattr(self, "network_meta_worker_id", -1) != worker_id:
                 return
             if payload:
                 payload['updated_at'] = format_ui_stamp()
-                self.network_meta = payload
-                self.network_meta_last_update = time.time()
+                self.network_result = (worker_id, now(), payload)
             sleep_left = NETWORK_META_POLL_SECS
             while sleep_left > 0:
-                if self.network_meta_worker_id != worker_id:
+                if getattr(self, "network_meta_worker_id", -1) != worker_id:
                     return
                 time.sleep(1)
                 sleep_left -= 1
@@ -2481,7 +2320,7 @@ class NeoRadioMain(Screen):
     def start_radio_browser_default_autoload(self, force=False):
         if not RADIO_BROWSER_AUTO_ON_EMPTY and not force:
             return
-        if self.rb_auto_running:
+        if self.rb_auto_running or self.rb_manual_running:
             return
         if self.radio_browser_cache_has_stations() and not force:
             return
@@ -2557,12 +2396,13 @@ class NeoRadioMain(Screen):
             configfile.save()
         except Exception:
             pass
+        selected = self.get_current_station() or {}
         self.clear_picon_cache()
         self.base_stations = load_stations()
-        self.current_filter = tr("all")
-        self.refresh_list(select_name=to_text(stations[0].get('name', '')), select_url=to_text(stations[0].get('url', '')))
+        self.refresh_list(select_url=selected.get("url"))
         try:
-            self["status_label"].setText(tr("status_prefix", tr("radiobrowser_done", code, len(stations))))
+            self["status_label"].setText(tr("playing", self.playing_station_data["name"]) if self.playing_station_data
+                                         else tr("radiobrowser_done", code, len(stations)))
         except Exception:
             pass
 
@@ -2570,51 +2410,61 @@ class NeoRadioMain(Screen):
         self.touch_activity()
         self.prepare_pixmaps()
         self.setup_screensaver_overlay()
+        self.apply_language()
         self.current_filter = self.get_start_filter()
-        self.refresh_list(select_name=to_text(config.plugins.neoradio.last_station.value), select_url=to_text(getattr(config.plugins.neoradio, "last_url", "").value))
-        self.update_cover(self.get_current_station())
-        self.update_picon(self.get_picon_station())
-        self.schedule_screensaver()
-        self.apply_audio_controls()
+        settings = config.plugins.neoradio
+        name, url = to_text(settings.last_station.value), to_text(settings.last_url.value)
+        self.refresh_list(select_name=name, select_url=url)
         self.timer.start(1000)
-        self.audio_anim_timer.start(220)
+        self.on_timer()
         self.start_radio_browser_default_autoload(force=False)
-        if config.plugins.neoradio.autoplay_last.value and self.filtered_stations and (config.plugins.neoradio.last_station.value or getattr(config.plugins.neoradio, "last_url", "").value):
-            self.play_current()
+        global _kept_service
+        kept, _kept_service = _kept_service, None
+        if kept and same_service(self.previous_service, kept[0]):
+            self.current_service, self.previous_service, self.playing_station_data, self.playing_url, self.started_at = kept
+            self.refresh_playing()
+            return
+        station = self.get_current_station()
+        if settings.autoplay_last.value and station:
+            if (url and normalize_stream_url_key(station["url"]) == normalize_stream_url_key(url)) or (
+                    not url and name and name == station["name"]):
+                self.play_current()
+
+    def optional_label(self, name, value):
+        if name in self:
+            self[name].setText(value)
 
     def apply_language(self):
         self["list_title"].setText(tr('stations_online'))
-        self["header_title"].setText(tr('header_title'))
-        self["help_label"].setText(tr('help'))
-        self["status_label"].setText(tr('status_ready'))
-        self["audio_title"].setText(tr('audio_title'))
+        self.optional_label("header_title", u"NeoRadio")
+        credit = u"%s    /    Paweł Pawełek    /    AIO Team" % PLUGIN_VERSION
+        self["credits_footer"].setText(credit if self.theme == "default" else u"NeoRadio " + credit)
+        self["spectrum_label"].setText(u"")
+        self["sleep_label"].setText(tr("sleep_hint"))
+        self["status_label"].setText(tr("start_hint"))
+        self.optional_label("audio_title", tr('audio_title'))
         self["audio_balance_title"].setText(tr('audio_balance'))
         self["audio_balance_help"].setText(tr('audio_balance_help'))
         self["audio_treble_title"].setText(tr('audio_treble'))
         self["audio_treble_help"].setText(tr('audio_treble_help'))
         self["audio_bass_title"].setText(tr('audio_bass'))
         self["audio_bass_help"].setText(tr('audio_bass_help'))
-        self["audio_help"].setText(tr('audio_help'))
+        self.optional_label("audio_help", tr('audio_help'))
         self.update_audio_controls_labels()
-        self["footer_brand"].setText(tr('by_author'))
         self["station_desc_title"].setText(tr('station_desc_title'))
-        self["spectrum_title"].setText(tr('spectrum_title'))
-        if get_skin_theme_value() == 'retro':
-            self["np_header"].setText(u"Teraz gra" if get_active_language() == 'pl' else u"Now playing")
-        else:
-            self["np_header"].setText(tr('np_header'))
-        self["np_title"].setText(tr('np_title'))
-        self["np_artist"].setText(tr('np_artist'))
-        self["np_album"].setText(tr('np_album'))
-        self["np_status"].setText(tr('np_wait'))
+        self.optional_label("np_header", tr("np_header"))
+        self["np_title"].setText(tr("start_hint"))
+        self["np_artist"].setText(u"")
+        self.optional_label("np_album", u"")
+        self["np_status"].setText(u"")
+        self.last_meta_blob = None
         self["key_red"].setText(tr('red_exit'))
         self["key_green"].setText(tr('green_play'))
         self["key_yellow"].setText(tr('yellow_fav'))
         self["key_blue"].setText(tr('blue_filter'))
         self["key_menu"].setText(tr('menu_cfg'))
         self["key_info"].setText(tr('info_details'))
-        self["picon_large_title"].setText(tr('picon_title'))
-        self.set_footer_default()
+        self["picon_large_title"].setText((self.playing_station_data or {}).get("name") or u"NeoRadio")
 
     def setup_screensaver_overlay(self):
         for widget_name in ("saver_bg", "saver_clock", "saver_date", "saver_station", "saver_hint", "saver_picon"):
@@ -2657,37 +2507,31 @@ class NeoRadioMain(Screen):
     def update_screensaver_overlay(self, reset=False):
         if not self.saver_visible:
             return
-        clock_w = 460 if self.is_fhd else 300
-        clock_h = 86 if self.is_fhd else 40
-        date_h = 34 if self.is_fhd else 18
-        pad = 24 if self.is_fhd else 16
-        if reset:
-            self.saver_clock_x = 140 if self.is_fhd else 80
-            self.saver_clock_y = 120 if self.is_fhd else 70
-        else:
-            max_x = max(pad, self.ui_width - clock_w - pad)
-            max_y = max(pad, self.ui_height - (clock_h + date_h + 18) - pad)
-            nx = self.saver_clock_x + self.saver_dx
-            ny = self.saver_clock_y + self.saver_dy
-            if nx <= pad or nx >= max_x:
+        scale = 1.0 if self.is_fhd else 1180.0 / 1680
+        # The clock, logo, track and hint move together as one bounded group.
+        pad = int(24 * scale)
+        max_x = self.ui_width - int(820 * scale) - pad
+        max_y = self.ui_height - int(270 * scale) - pad
+        if not reset:
+            self.saver_clock_x += self.saver_dx
+            self.saver_clock_y += self.saver_dy
+            if self.saver_clock_x <= pad or self.saver_clock_x >= max_x:
                 self.saver_dx = -self.saver_dx
-                nx = max(pad, min(max_x, nx))
-            if ny <= pad or ny >= max_y:
+            if self.saver_clock_y <= pad or self.saver_clock_y >= max_y:
                 self.saver_dy = -self.saver_dy
-                ny = max(pad, min(max_y, ny))
-            self.saver_clock_x = nx
-            self.saver_clock_y = ny
-        station = self.get_screensaver_station()
-        station_name = to_text(station.get("name", u"NeoRadio")) if station else u"NeoRadio"
+        x = self.saver_clock_x = min(max_x, max(pad, self.saver_clock_x))
+        y = self.saver_clock_y = min(max_y, max(pad, self.saver_clock_y))
+        station = self.playing_station_data or {}
         self["saver_clock"].setText(to_text(time.strftime("%H:%M:%S")))
         self["saver_date"].setText(format_ui_date(with_weekday=True))
-        self["saver_station"].setText(station_name)
-        self["saver_hint"].setText(tr("screensaver_hint"))
+        self["saver_station"].setText(station.get("name", u"NeoRadio"))
+        self["saver_hint"].setText(tr("sleep_until", radio.duration(self.sleep_deadline - now()))
+                                   if self.sleep_deadline else tr("screensaver_hint"))
         self.set_pixmap_file("saver_picon", self.current_picon_path or DEFAULT_PICON)
-        self.move_widget_to("saver_clock", self.saver_clock_x, self.saver_clock_y)
-        self.move_widget_to("saver_date", self.saver_clock_x, self.saver_clock_y + (92 if self.is_fhd else 46))
-        self.move_widget_to("saver_station", self.saver_clock_x, self.saver_clock_y + (138 if self.is_fhd else 70))
-        self.move_widget_to("saver_hint", self.saver_clock_x, self.saver_clock_y + (194 if self.is_fhd else 96))
+        for key, dx, dy in (("clock", 0, 0), ("date", 0, 96), ("picon", 560, 0),
+                            ("station", 0, 154), ("hint", 0, 220)):
+            offx, offy = self.pixmap_boxes.get("offset:saver_" + key, (0, 0))
+            self.move_widget_to("saver_" + key, x + int(dx * scale) + offx, y + int(dy * scale) + offy)
 
     def consume_screensaver_key(self):
         if not self.saver_visible:
@@ -2744,50 +2588,66 @@ class NeoRadioMain(Screen):
         self.schedule_screensaver()
 
     def prepare_pixmaps(self):
-        for widget_name in ("cover", "picon", "picon_large", "saver_picon"):
+        for name in ("cover", "picon", "saver_picon"):
+            if name not in self:
+                continue
             try:
-                self[widget_name].instance.setScale(1)
+                view = self[name].instance
+                view.setScale(1)
+                point, size = view.position(), view.size()
+                self.pixmap_boxes[name] = (point.x(), point.y(), size.width(), size.height())
             except Exception:
                 pass
 
-    def set_pixmap_file(self, widget_name, path):
-        fallback = DEFAULT_PICON if widget_name in ("picon", "picon_large", "saver_picon") else DEFAULT_COVER
-        final_path = path if path and os.path.exists(path) else fallback
+    def set_pixmap_file(self, name, path):
+        if name not in self:
+            return False
+        path = path if path and os.path.isfile(path) else DEFAULT_COVER
+        if self.pixmap_paths.get(name) == path:
+            return True
+        view = self[name].instance
         try:
-            self[widget_name].instance.setPixmapFromFile(final_path)
+            if name in self.pixmap_boxes:
+                from enigma import eSize
+                x, y, w, h = self.pixmap_boxes[name]
+                iw, ih = image_size_tuple(path)
+                if iw > 0 and ih > 0:
+                    scale = min(float(w) / iw, float(h) / ih)
+                    nw, nh = max(1, int(iw * scale)), max(1, int(ih * scale))
+                    dx, dy = (w-nw)//2, (h-nh)//2
+                    self.pixmap_boxes["offset:"+name] = dx, dy
+                    view.resize(eSize(nw, nh))
+                    view.move(ePoint(x+dx, y+dy))
+        except Exception:
+            pass
+        try:
+            view.setPixmapFromFile(path)
+            self.pixmap_paths[name] = path
             return True
         except Exception:
-            try:
-                if fallback and fallback != final_path and os.path.exists(fallback):
-                    self[widget_name].instance.setPixmapFromFile(fallback)
-            except Exception:
-                pass
+            if path != DEFAULT_COVER:
+                return self.set_pixmap_file(name, DEFAULT_COVER)
             return False
 
     def on_timer(self):
-        self["clock_label"].setText(format_ui_stamp())
-        self["hero_clock"].setText(to_text(time.strftime("%H:%M:%S")))
-        self["hero_date"].setText(format_ui_date(with_weekday=True))
-        if self.footer_mode == "default":
-            self.set_footer_default()
-        self.visualizer_idx = (self.visualizer_idx + 1) % len(self.visualizer_frames)
-        self["visualizer_label"].setText(u"EQ %s" % self.visualizer_frames[self.visualizer_idx])
-        self["spectrum_label"].setText(self.spectrum_frames[self.visualizer_idx % len(self.spectrum_frames)])
-        self.update_now_playing()
+        if self.closed_radio:
+            return
+        self["clock_label"].setText(to_text(time.strftime("%H:%M:%S")))
+        self.optional_label("hero_date", format_ui_date(with_weekday=True))
+        self.update_sleep()
+        self.check_stream()
+        if self.playing_station_data:
+            if not self.owns_service() and now() - self.started_at > 3:
+                self.silenced = self.session.nav.getCurrentlyPlayingServiceReference() is None
+                self.forget_stream()
+                self["status_label"].setText(tr("stopped"))
+            elif self.owns_service():
+                self["spectrum_label"].setText(radio.duration(now() - self.started_at))
+                self.update_now_playing()
         if self.saver_visible:
             self.update_screensaver_overlay()
         else:
             self.maybe_open_screensaver()
-
-    def on_audio_anim_timer(self):
-        if self.audio_active_control:
-            if time.time() >= self.audio_active_until:
-                self.audio_active_control = None
-                self.audio_anim_frame = 0
-                self.update_audio_control_cards()
-                return
-            self.audio_anim_frame = (self.audio_anim_frame + 1) % 4
-            self.update_audio_control_cards()
 
     def get_available_countries(self):
         countries = []
@@ -2883,11 +2743,11 @@ class NeoRadioMain(Screen):
             lang,
             to_text(station.get("description", u"")),
         )
-        return term in blob.lower()
+        return term in fold_search(blob)
 
     def apply_filters(self):
         result = []
-        term = to_text(self.search_term).lower().strip()
+        term = fold_search(to_text(self.search_term).strip())
         selected_country = None
         selected_genre = None
         selected_language = None
@@ -2916,7 +2776,7 @@ class NeoRadioMain(Screen):
             genre = to_text(station.get("genre", u""))
             lang = normalize_station_language(station.get("language", u""), country, station.get("name", u""), station.get("group", u""), station.get("url", u""))
             if self.current_filter == tr("favorites"):
-                include = to_text(station.get("name")) in self.favorites
+                include = self.is_favorite(station)
             elif selected_country is not None:
                 include = country == selected_country
             elif selected_language is not None:
@@ -2929,38 +2789,51 @@ class NeoRadioMain(Screen):
                 result.append(station)
         self.filtered_stations = result
 
+    def is_favorite(self, station):
+        return bool(self.favorites) and (station["name"] in self.favorites or
+                                        radio.favorite_key(station["url"]) in self.favorites)
+
     def refresh_list(self, select_name=None, select_url=None):
-        self.base_stations = load_stations()
         self.favorites = load_favorites()
         valid_filters = self.get_filters()
         if self.current_filter not in valid_filters:
             self.current_filter = self.get_default_filter()
         self.apply_filters()
-        entries = []
-        for station in self.filtered_stations:
-            prefix = u"★ " if to_text(station.get("name")) in self.favorites else u"  "
-            entries.append(prefix + to_text(station.get("name", u"Unknown")))
-        if not entries:
-            entries = [tr("no_stations")]
-        self["station_list"].setList(entries)
-        country_label = self.get_default_country() or tr("all_countries")
-        self["filter_label"].setText(tr("summary", country_label, self.current_filter, len(self.filtered_stations)))
-        self["search_label"].setText(u"%s: %s" % (tr("search"), (self.search_term if self.search_term else tr("none"))))
+        self.render_list(select_url, select_name)
+
+    def render_list(self, select_url=None, select_name=None):
+        target = normalize_stream_url_key(select_url or "")
+        playing = station_identity_key(self.playing_station_data)
         index = 0
-        if self.filtered_stations:
-            if select_url:
-                url_key = normalize_stream_url_key(select_url)
-                urls = [normalize_stream_url_key(x.get("url", u"")) for x in self.filtered_stations]
-                if url_key in urls:
-                    index = urls.index(url_key)
-            if index == 0 and select_name:
-                names = [to_text(x.get("name")) for x in self.filtered_stations]
-                if select_name in names:
-                    index = names.index(select_name)
+        entries = []
+        duplicates = {}
+        names = set()
+        for station in self.filtered_stations:
+            if station["name"] in names:
+                duplicates[station["name"]] = 0
+            names.add(station["name"])
+        for i, station in enumerate(self.filtered_stations):
+            name = station["name"]
+            if (target and normalize_stream_url_key(station["url"]) == target) or (
+                    not target and select_name == name):
+                index = i
+            prefix = u"> " if playing and station_identity_key(station) == playing else u"  "
+            if self.is_favorite(station):
+                prefix += u"* "
+            if name in duplicates:
+                duplicates[name] += 1
+                rate = station["bitrate"]
+                info = rate + u"k" if rate.isdigit() and int(rate) else radio.public_host(station["url"])
+                name = u"%s  /  %d  ·  %s" % (name, duplicates[name], info)
+            entries.append(prefix + name)
+        self.refreshing = True
         try:
+            self["station_list"].setList(entries or [tr("no_stations")])
             self["station_list"].moveToIndex(index)
-        except Exception:
-            pass
+        finally:
+            self.refreshing = False
+        self["filter_label"].setText(u"%s   /   %d" % (self.current_filter, len(self.filtered_stations)))
+        self["search_label"].setText(u"2   %s   %s" % (tr("search"), self.search_term or u""))
         self.on_selection_changed()
 
     def get_current_station(self):
@@ -2982,6 +2855,8 @@ class NeoRadioMain(Screen):
 
     def update_cover(self, station):
         path = self.station_cover_path(station)
+        if station and path == DEFAULT_COVER and self.theme == "retro":
+            path = self.get_cached_remote_picon(station) or path
         self.current_cover_path = path
         self.set_pixmap_file("cover", path)
 
@@ -3211,18 +3086,18 @@ class NeoRadioMain(Screen):
             if Image is not None:
                 stream = io.BytesIO(data)
                 image = Image.open(stream)
-                image.load()
+                width, height = image.size
+                if min(width, height) < 12 or max(width, height) > 3000:
+                    return None
+                image.thumbnail((440, 440))
                 if image.mode not in ('RGB', 'RGBA'):
                     image = image.convert('RGBA')
-                width, height = image.size
-                if width < 12 or height < 12 or width > 3000 or height > 3000:
-                    raise Exception('invalid picon dimensions')
                 image.save(target_png, 'PNG')
                 if os.path.exists(target_png) and os.path.getsize(target_png) > 0:
                     self.remote_picon_cache[source_url] = target_png
                     return target_png
         except Exception:
-            pass
+            return None
         if data.startswith(b'\x89PNG\r\n\x1a\n'):
             ext = '.png'
         elif data.startswith(b'\xff\xd8\xff'):
@@ -3266,7 +3141,8 @@ class NeoRadioMain(Screen):
             path = self.download_remote_picon(station)
         except Exception:
             path = None
-        self.remote_picon_jobs[worker_id] = (station, path)
+        if worker_id == getattr(self, "remote_picon_worker_id", -1):
+            self.remote_picon_jobs[worker_id] = (station, path)
 
     def on_remote_picon_timer(self):
         worker_id = self.remote_picon_worker_id
@@ -3287,6 +3163,7 @@ class NeoRadioMain(Screen):
         if station_identity_key(current) != station_identity_key(station):
             return
         cache_key = u"|".join([
+            station_identity_key(station),
             to_text(station.get("name", u"")),
             to_text(station.get("picon", u"")),
             to_text(station.get("picon_url", u"")),
@@ -3294,12 +3171,14 @@ class NeoRadioMain(Screen):
         self.picon_cache[cache_key] = path
         self.current_picon_path = path
         self.set_pixmap_file("picon", path)
-        self.set_pixmap_file("picon_large", path)
+        if station_identity_key(station) == station_identity_key(self.get_current_station()):
+            self.update_cover(station)
 
     def find_picon_path(self, station):
         if not station:
             return None
         cache_key = u"|".join([
+            station_identity_key(station),
             to_text(station.get("name", u"")),
             to_text(station.get("picon", u"")),
             to_text(station.get("picon_url", u"")),
@@ -3348,8 +3227,9 @@ class NeoRadioMain(Screen):
         if remote and is_usable_picon_image(remote):
             self.picon_cache[cache_key] = remote
             return remote
-        self.picon_cache[cache_key] = DEFAULT_PICON
-        return DEFAULT_PICON
+        fallback = self.station_cover_path(station)
+        self.picon_cache[cache_key] = fallback
+        return fallback
 
     def update_picon(self, station):
         try:
@@ -3358,91 +3238,71 @@ class NeoRadioMain(Screen):
             path = DEFAULT_PICON
         self.current_picon_path = path
         self.set_pixmap_file("picon", path)
-        self.set_pixmap_file("picon_large", path)
-        title = tr("picon_title")
-        if station:
-            title = to_text(station.get("name", u"Station"))
-        self["picon_large_title"].setText(title)
+        self["picon_large_title"].setText(self.playing_station_data["name"] if self.playing_station_data
+                                         else u"NeoRadio")
 
     def on_selection_changed(self):
+        if self.refreshing:
+            return
         station = self.get_current_station()
         if not station:
             self["station_name"].setText(tr("no_station"))
             self["station_meta"].setText(tr("add_or_change"))
             self["station_url"].setText(text_type(""))
             self["station_desc"].setText(tr("nothing_to_show"))
-            self["station_extra"].setText(text_type(""))
-            self["detail_bitrate"].setText(text_type(""))
-            self["detail_country"].setText(text_type(""))
-            self["detail_favorite"].setText(text_type(""))
+            self.optional_label("station_extra", text_type(""))
+            self.optional_label("detail_bitrate", text_type(""))
+            self.optional_label("detail_country", text_type(""))
+            self.optional_label("detail_favorite", text_type(""))
             self.update_cover(None)
             self.update_picon(self.get_picon_station())
-            self.set_footer_default()
             return
         name = to_text(station.get("name", u"Unknown"))
         genre = to_text(station.get("genre", u"Other"))
         country = to_text(station.get("country", u"Online"))
         bitrate = to_text(station.get("bitrate", u"?"))
-        fav = tr("fav_yes") if name in self.favorites else tr("fav_no")
+        if not bitrate.isdigit() or bitrate == "0":
+            bitrate = u"-"
+        fav = tr("fav_yes") if self.is_favorite(station) else tr("fav_no")
         meta = tr("meta_line", genre, country, bitrate, fav)
-        self["detail_bitrate"].setText(shorten_text(u"%s kbps" % bitrate, 20))
-        self["detail_country"].setText(shorten_text(country, 15))
-        self["detail_favorite"].setText(tr("fav_label", fav))
+        self.optional_label("detail_bitrate", shorten_text(u"%s kbps" % bitrate, 20))
+        self.optional_label("detail_country", shorten_text(country, 15))
+        self.optional_label("detail_favorite", tr("fav_label", fav))
         desc = to_text(station.get("description", u""))
         if not desc:
-            desc = tr("metadata_waiting")
+            desc = to_text(station.get("group", ""))
         url_line = to_text(station.get("homepage", u"")).strip() or to_text(station.get("url", u"")).strip()
         self["station_name"].setText(name)
-        self["station_meta"].setText(meta)
-        self["station_url"].setText(shorten_text(url_line, 74 if self.is_fhd else 38))
-        self["station_desc"].setText(shorten_text(desc, 168 if self.is_fhd else 82))
-        extra_items = []
-        metadata_url = to_text(station.get("metadata_url", u"")).strip()
-        if metadata_url:
-            extra_items.append(u"META API")
-        if to_text(station.get("picon_url", u"")).strip():
-            extra_items.append(u"REMOTE PICON")
-        self["station_extra"].setText(u" | ".join(extra_items))
+        self["station_meta"].setText(genre if self.theme == "future" else meta)
+        self["station_url"].setText(radio.public_host(url_line) or radio.public_host(station["url"]))
+        self["station_desc"].setText(desc)
+        self.optional_label("station_extra", to_text(station.get("language", "")))
         self.update_cover(station)
         self.update_picon(self.get_picon_station())
-        config.plugins.neoradio.last_station.value = name
-        config.plugins.neoradio.last_station.save()
-        try:
-            config.plugins.neoradio.last_url.value = to_text(station.get("url", u""))
-            config.plugins.neoradio.last_url.save()
-        except Exception:
-            pass
-        config.plugins.neoradio.last_filter.value = self.current_filter
-        config.plugins.neoradio.last_filter.save()
-        configfile.save()
 
     def move_up(self):
         if self.consume_screensaver_key():
             return
         self.touch_activity()
         self["station_list"].up()
-        self.on_selection_changed()
 
     def move_down(self):
         if self.consume_screensaver_key():
             return
         self.touch_activity()
         self["station_list"].down()
-        self.on_selection_changed()
 
     def page_up(self):
         if self.consume_screensaver_key():
             return
         self.touch_activity()
         self["station_list"].pageUp()
-        self.on_selection_changed()
 
     def page_down(self):
         if self.consume_screensaver_key():
             return
         self.touch_activity()
         self["station_list"].pageDown()
-        self.on_selection_changed()
 
     def set_volume_status(self, value):
         try:
@@ -3508,26 +3368,12 @@ class NeoRadioMain(Screen):
             except Exception:
                 pass
 
-    def resolve_station_url(self, station):
-        if not station:
-            return text_type("")
-        base_url = to_text(station.get("url", u"")).strip()
-        if not base_url:
-            return text_type("")
-        if base_url in self.playlist_cache:
-            return self.playlist_cache[base_url]
-        resolved = base_url
-        if is_playlist_like_url(base_url):
-            text = fetch_text_url(base_url)
-            parsed = parse_playlist_content(text)
-            if parsed:
-                resolved = parsed
-                if is_playlist_like_url(resolved) and resolved != base_url:
-                    nested = parse_playlist_content(fetch_text_url(resolved))
-                    if nested:
-                        resolved = nested
-        self.playlist_cache[base_url] = resolved
-        return resolved
+    def cancel_request(self):
+        self.play_id += 1
+        self.pending_start = None
+        self.pending_play = None
+        self.play_result = None
+        self.play_timer.stop()
 
     def play_current(self):
         if self.consume_screensaver_key():
@@ -3535,41 +3381,216 @@ class NeoRadioMain(Screen):
         self.touch_activity()
         station = self.get_current_station()
         if not station:
-            self.session.open(MessageBox, tr("play_missing"), MessageBox.TYPE_INFO, timeout=5)
+            self["status_label"].setText(tr("play_missing"))
             return
-        stream_url = self.resolve_station_url(station)
-        if not stream_url:
-            self.session.open(MessageBox, tr("play_resolve_fail"), MessageBox.TYPE_INFO, timeout=6)
+        self.cancel_request()
+        url = station["url"]
+        if not radio.playlist_url(url):
+            self.start_stream(station, url)
             return
-        ref = eServiceReference(4097, 0, stream_url)
-        ref.setName(to_text(station.get("name", u"NeoRadio")))
-        self.current_service = ref
-        self.playing_station_data = station
+        self["status_label"].setText(tr("resolving", station["name"]))
+        # At most one outstanding HTTP request, plus the MOST RECENT choice.
+        self.pending_play = (self.play_id, dict(station))
+        self.play_timer.start(125)
+        self.poll_playlist()
+
+    def resolve_playlist(self, token, station):
         try:
-            config.plugins.neoradio.last_station.value = to_text(station.get("name", u""))
-            config.plugins.neoradio.last_station.save()
-            config.plugins.neoradio.last_url.value = to_text(station.get("url", u""))
-            config.plugins.neoradio.last_url.save()
-            config.plugins.neoradio.last_filter.value = self.current_filter
-            config.plugins.neoradio.last_filter.save()
-            configfile.save()
-            remember_played_station(station)
+            url = radio.resolve_stream(station["url"], fetch_playlist,
+                                       lambda: token != getattr(self, "play_id", -1))
         except Exception:
-            pass
-        self.session.nav.playService(ref)
-        radio_browser_register_click_async(station.get('radio_browser_uuid', ''))
-        self.apply_audio_controls()
-        self.schedule_screensaver()
-        self.last_meta_blob = text_type("")
-        self["status_label"].setText(tr("status_prefix", tr("playing", to_text(station.get("name", u"")))))
-        if stream_url != to_text(station.get("url", u"")):
-            self["np_status"].setText(tr("playlist_resolved"))
+            url = None
+        if token == getattr(self, "play_id", -1):
+            self.play_result = (token, station, url)
+
+    def poll_playlist(self):
+        if self.closed_radio:
+            return
+        if self.resolver and self.resolver.is_alive():
+            return
+        self.resolver = None
+        if self.pending_play:
+            args, self.pending_play = self.pending_play, None
+            try:
+                self.resolver = threading.Thread(target=self.resolve_playlist, args=args)
+                self.resolver.daemon = True
+                self.resolver.start()
+                return
+            except Exception:
+                self.resolver = None
+                self.play_result = (args[0], args[1], None)
+        self.play_timer.stop()
+        result, self.play_result = self.play_result, None
+        if not result or result[0] != self.play_id:
+            return
+        if result[2]:
+            self.start_stream(result[1], result[2])
         else:
-            self["np_status"].setText(tr("metadata_waiting"))
-        self.update_picon(station)
+            self["status_label"].setText(tr("play_resolve_fail"))
+
+    def owns_service(self):
+        if self.current_service is None:
+            return False
+        try:
+            return same_service(self.current_service, self.session.nav.getCurrentlyPlayingServiceReference())
+        except Exception:
+            return False
+
+    def start_stream(self, station, url):
+        if self.closed_radio:
+            return
+        if not radio.is_http(url):
+            self["status_label"].setText(tr("play_resolve_fail"))
+            return
+        nav = self.session.nav
+        try:
+            ref = eServiceReference(4097, 0, url)
+            ref.setName(station["name"])
+            before = nav.getCurrentlyPlayingServiceReference()
+            if before and not same_service(self.current_service, before):
+                self.previous_service = before
+            if same_service(ref, before) and self.owns_service():
+                self["status_label"].setText(tr("playing", station["name"]))
+                return
+            self.service_problem = None
+            if nav.playService(ref) not in (0, None):
+                raise ValueError("playService rejected stream")
+        except Exception:
+            if not self.owns_service():
+                self.forget_stream()
+            self["status_label"].setText(tr("play_failed"))
+            return
+        self.current_service = ref
+        self.service_problem = None
+        if not self.owns_service():
+            # Some images schedule a short retry after switching streams.
+            self.pending_start = (station, url, now() + 4)
+            self.network_meta_worker_id += 1
+            self.playing_station_data = None
+            self["status_label"].setText(tr("resolving", station["name"]))
+            return
+        self.record_start(station, url)
+
+    def playback_event(self, event):
+        if self.closed_radio or self.current_service is None:
+            return
+        if event in (getattr(iPlayableService, "evEOF", -1), getattr(iPlayableService, "evTuneFailed", -1)):
+            if self.owns_service():
+                self.service_problem = self.current_service
+        elif event == getattr(iPlayableService, "evStart", -1):
+            self.service_problem = None
+
+    def check_stream(self):
+        if self.service_problem is not None and self.service_problem is self.current_service:
+            self.service_problem = None
+            self.stop_radio()
+            self["status_label"].setText(tr("play_failed"))
+        if self.pending_start:
+            station, url, deadline = self.pending_start
+            if self.owns_service():
+                self.pending_start = None
+                self.record_start(station, url)
+            elif now() >= deadline:
+                self.pending_start = None
+                self.silenced = self.session.nav.getCurrentlyPlayingServiceReference() is None
+                self.forget_stream()
+                self["status_label"].setText(tr("play_failed"))
+
+    def record_start(self, station, url):
+        self.playing_station_data = dict(station)
+        self.playing_url = url
+        self.started_at = now()
+        self.silenced = False
+        saved = remember_played_station(station)
+        try:
+            cfg = config.plugins.neoradio
+            for field, value in ((cfg.last_station, station["name"]), (cfg.last_url, station["url"]),
+                                 (cfg.last_filter, self.current_filter)):
+                field.value = value
+                field.save()
+            configfile.save()
+        except Exception:
+            saved = False
+        radio_browser_register_click_async(station.get("radio_browser_uuid", ""))
+        self.refresh_playing()
+        if not saved:
+            self["status_label"].setText(tr("save_failed"))
+
+    def refresh_playing(self):
+        station = self.playing_station_data
+        selected = self.get_current_station() or station
+        self.last_meta_blob = None
+        if not self.audio_initialized:
+            self.audio_initialized = True
+            for tone in ("treble", "bass"):
+                if getattr(self, "audio_" + tone + "_value"):
+                    self.apply_audio_tone(tone)
+        self["status_label"].setText(tr("playing", station["name"]))
+        self.start_network_metadata_worker(station, self.playing_url)
+        if self.current_filter == tr("recent"):
+            self.apply_filters()
+        self.render_list(selected.get("url"))
         self.start_remote_picon_worker(station)
-        self.start_network_metadata_worker(station, stream_url)
-        self["spectrum_label"].setText(self.spectrum_frames[self.visualizer_idx % len(self.spectrum_frames)])
+        self.update_now_playing()
+        self.schedule_screensaver()
+
+    def forget_stream(self):
+        self.service_problem = self.pending_start = None
+        self.current_service = self.playing_station_data = self.playing_url = self.started_at = None
+        self.reset_network_metadata()
+        self.remote_picon_worker_id += 1
+        self.remote_picon_timer.stop()
+        self.last_meta_blob = None
+        self["np_title"].setText(tr("start_hint"))
+        for key in ("np_artist", "np_album", "np_status", "spectrum_label"):
+            self.optional_label(key, u"")
+        self.optional_label("np_header", tr("np_header"))
+        self.render_list((self.get_current_station() or {}).get("url"))
+
+    def stop_radio(self):
+        self.cancel_request()
+        self.sleep_deadline = None
+        if self.owns_service():
+            try:
+                self.session.nav.stopService()
+                self.silenced = True
+            except Exception:
+                self["status_label"].setText(tr("play_failed"))
+                return
+        self.forget_stream()
+        self["status_label"].setText(tr("stopped"))
+        self["sleep_label"].setText(tr("sleep_hint"))
+
+    def locate_station(self):
+        if self.playing_station_data:
+            self.current_filter = tr("all")
+            self.search_term = u""
+            self.refresh_list(select_url=self.playing_station_data["url"])
+
+    def choose_sleep(self):
+        if self.consume_screensaver_key():
+            return
+        self.touch_activity()
+        options = [(tr("sleep_off"), 0)] + [(u"%d min" % n, n) for n in (15, 30, 45, 60, 90, 120)]
+        scope = u"w otwartej wtyczce" if get_active_language() == "pl" else u"while NeoRadio is open"
+        title = tr("sleep") + (u"   /   " + scope if self.sleep_deadline is None else
+                               u"   /   " + radio.duration(self.sleep_deadline - now()))
+        self.session.openWithCallback(self.set_sleep, ChoiceBox, title=title, list=options)
+
+    def set_sleep(self, answer):
+        if answer:
+            minutes = answer[1]
+            self.sleep_deadline = now() + 60 * minutes if minutes else None
+            self.touch_activity()
+            self.update_sleep()
+
+    def update_sleep(self):
+        if self.sleep_deadline is None:
+            self["sleep_label"].setText(tr("sleep_hint"))
+        elif now() >= self.sleep_deadline:
+            self.stop_radio()
+        else:
+            self["sleep_label"].setText(tr("sleep_until", radio.duration(self.sleep_deadline - now())))
 
     def clamp_audio_value(self, value, min_value=-10, max_value=10):
         try:
@@ -3609,27 +3630,6 @@ class NeoRadioMain(Screen):
             return u"+%d" % value
         return u"%d" % value
 
-    def make_audio_pot_bar(self, value, min_value=-10, max_value=10, width=None):
-        width = width or (13 if self.is_fhd else 9)
-        value = self.clamp_audio_value(value, min_value, max_value)
-        try:
-            pos = int(round(float(value - min_value) / float(max_value - min_value) * float(width - 1)))
-        except Exception:
-            pos = width // 2
-        pos = max(0, min(width - 1, pos))
-        center = width // 2
-        chars = [u"-"] * width
-        if 0 <= center < width:
-            chars[center] = u"|"
-        if pos > center:
-            for idx in range(center + 1, pos):
-                chars[idx] = u"="
-        elif pos < center:
-            for idx in range(pos + 1, center):
-                chars[idx] = u"="
-        chars[pos] = u"o"
-        return u"[" + u"".join(chars) + u"]"
-
     def audio_control_value_text(self, control_name):
         if control_name == 'balance':
             bal_value = self.clamp_audio_value(self.audio_balance_value)
@@ -3642,77 +3642,23 @@ class NeoRadioMain(Screen):
             return self.signed_audio_value(self.audio_treble_value)
         return self.signed_audio_value(self.audio_bass_value)
 
-    def ensure_audio_ui_cache_dir(self):
-        try:
-            if not os.path.isdir(AUDIO_UI_CACHE_DIR):
-                os.makedirs(AUDIO_UI_CACHE_DIR)
-        except Exception:
-            pass
-
-    def get_audio_theme_value(self):
-        value = to_text(getattr(config.plugins.neoradio.audio_theme, 'value', 'dark')).strip().lower()
-        if value not in ('dark', 'blue'):
-            value = 'dark'
-        return value
-
-    def get_audio_card_asset_path(self, control_name, value, active=False):
-        skin = get_skin_theme_value()
-        if skin in ('retro', 'future'):
-            resolution = 'fhd' if self.is_fhd else 'hd'
-            file_name = 'eq_%s_%s_%s_%+03d.png' % (
-                skin, resolution, control_name, self.clamp_audio_value(value))
-            themed_path = os.path.join(SKIN_ASSET_DIR, 'audio', file_name)
-            if os.path.isfile(themed_path):
-                return themed_path
-        theme = self.get_audio_theme_value()
-        mode = 'fhd' if self.is_fhd else 'hd'
-        value = self.clamp_audio_value(value)
-        if active and self.audio_active_control == control_name:
-            frame = self.audio_anim_frame % 4
-            state = 'active%d' % frame
-        else:
-            state = 'inactive'
-        filename = 'audio_%s_%s_%s_%s_%+03d.png' % (mode, theme, control_name, state, value)
-        return os.path.join(AUDIO_UI_ASSET_DIR, filename)
-
-    def set_audio_card_pixmap(self, widget_name, image_path):
-        if not image_path or not os.path.exists(image_path):
-            return False
-        try:
-            self[widget_name].instance.setPixmapFromFile(image_path)
-            return True
-        except Exception:
-            return False
-
     def update_audio_control_cards(self):
-        mapping = [
-            ('balance', 'audio_balance_card', self.audio_balance_value),
-            ('treble', 'audio_treble_card', self.audio_treble_value),
-            ('bass', 'audio_bass_card', self.audio_bass_value),
-        ]
-        for control_name, widget_name, value in mapping:
-            path = self.get_audio_card_asset_path(control_name, value, active=(self.audio_active_control == control_name))
-            self.set_audio_card_pixmap(widget_name, path)
+        blue = config.plugins.neoradio.audio_theme.value == "blue"
+        accent = 0x0053BFFF if blue else (0x00FFDB91 if self.theme == "retro" else 0x0046E6BC)
+        for tone in ("balance", "treble", "bass"):
+            name = "audio_" + tone
+            bar = self[name + "_card"]
+            value = self.clamp_audio_value(getattr(self, name + "_value"))
+            bar.setValue((value + 10) * 5)
+            if gRGB is not None and getattr(bar, "instance", None) is not None:
+                try:
+                    bar.instance.setForegroundColor(gRGB(accent))
+                except Exception:
+                    pass
 
     def update_audio_controls_labels(self):
-        try:
-            if get_skin_theme_value() in ('retro', 'future'):
-                self["audio_balance"].setText(self.audio_control_value_text('balance'))
-                self["audio_treble"].setText(self.audio_control_value_text('treble'))
-                self["audio_bass"].setText(self.audio_control_value_text('bass'))
-                self.update_audio_control_cards()
-                return
-            bal_value = self.clamp_audio_value(self.audio_balance_value)
-            bal_side = u"C"
-            if bal_value < 0:
-                bal_side = u"L%d" % abs(bal_value)
-            elif bal_value > 0:
-                bal_side = u"R%d" % bal_value
-            self["audio_balance"].setText(u"%s %s" % (self.make_audio_pot_bar(bal_value), bal_side))
-            self["audio_treble"].setText(u"%s %s" % (self.make_audio_pot_bar(self.audio_treble_value), self.signed_audio_value(self.audio_treble_value)))
-            self["audio_bass"].setText(u"%s %s" % (self.make_audio_pot_bar(self.audio_bass_value), self.signed_audio_value(self.audio_bass_value)))
-        except Exception:
-            pass
+        for tone in ("balance", "treble", "bass"):
+            self["audio_" + tone].setText(self.audio_control_value_text(tone))
         self.update_audio_control_cards()
 
     def audio_summary_text(self):
@@ -3847,15 +3793,6 @@ class NeoRadioMain(Screen):
         self.apply_audio_tone('bass')
         self.update_audio_controls_labels()
 
-    def set_active_audio_control(self, control_name=None, duration=3):
-        self.audio_active_control = control_name
-        self.audio_anim_frame = 0
-        try:
-            self.audio_active_until = time.time() + max(1, int(duration))
-        except Exception:
-            self.audio_active_until = 0
-        self.update_audio_controls_labels()
-
     def adjust_audio_control(self, control_name, delta):
         if self.consume_screensaver_key():
             return
@@ -3863,16 +3800,21 @@ class NeoRadioMain(Screen):
         control_name = to_text(control_name).strip().lower()
         if control_name == 'balance':
             self.audio_balance_value = self.clamp_audio_value(self.audio_balance_value + int(delta))
-            self.apply_audio_balance()
+            applied = self.apply_audio_balance()
         elif control_name == 'treble':
             self.audio_treble_value = self.clamp_audio_value(self.audio_treble_value + int(delta))
-            self.apply_audio_tone('treble')
+            applied = self.apply_audio_tone('treble')
         elif control_name == 'bass':
             self.audio_bass_value = self.clamp_audio_value(self.audio_bass_value + int(delta))
-            self.apply_audio_tone('bass')
+            applied = self.apply_audio_tone('bass')
+        else:
+            return
         self.save_audio_controls()
         self.update_audio_controls_labels()
-        self["status_label"].setText(tr("status_prefix", tr("audio_status", self.audio_summary_text())))
+        message = tr("audio_status", self.audio_summary_text()) if applied else tr("audio_inactive")
+        if SAFE_VOLUME_MODE and control_name == "balance":
+            message = tr("balance_safe")
+        self["status_label"].setText(message)
 
     def audio_balance_left(self):
         self.adjust_audio_control('balance', -1)
@@ -3903,7 +3845,6 @@ class NeoRadioMain(Screen):
         if current_volume is not None:
             self.audio_master_volume = current_volume
         self.apply_audio_controls()
-        self.set_active_audio_control(None, 1)
         self.save_audio_controls()
         self["status_label"].setText(tr("status_prefix", tr("audio_reset_status")))
 
@@ -3915,15 +3856,23 @@ class NeoRadioMain(Screen):
         if not station:
             return
         name = to_text(station.get("name"))
-        if name in self.favorites:
-            self.favorites.remove(name)
+        key = radio.favorite_key(station["url"])
+        updated = list(self.favorites)
+        if self.is_favorite(station):
+            # Preserve the other streams when splitting an old name-only favourite.
+            if name in updated:
+                updated.remove(name)
+                updated.extend(radio.favorite_key(s["url"]) for s in self.base_stations
+                               if s["name"] == name and s["url"] != station["url"])
+            updated = [value for value in updated if value != key]
             msg = tr("removed_fav", name)
         else:
-            self.favorites.append(name)
+            updated.append(key)
             msg = tr("added_fav", name)
-        save_favorites(self.favorites)
-        self.refresh_list(select_name=name)
-        self["status_label"].setText(tr("status_prefix", msg))
+        if not save_favorites(updated):
+            msg = tr("save_failed")
+        self.refresh_list(select_url=station["url"])
+        self["status_label"].setText(msg)
 
     def open_search(self):
         if self.consume_screensaver_key():
@@ -3951,93 +3900,49 @@ class NeoRadioMain(Screen):
             return text_type("")
 
     def update_now_playing(self):
-        station = self.playing_station_data or self.get_current_station()
-        fallback_name = to_text(station.get("name", u"-")) if station else u"-"
-        title = text_type("")
-        artist = text_type("")
-        album = text_type("")
-        organization = text_type("")
-        raw = text_type("")
+        station = self.playing_station_data
+        if not station or not self.owns_service():
+            return
+        result = self.network_result
+        if result and result[0] == self.network_meta_worker_id and result[1] > self.network_meta_last_update:
+            self.network_meta_last_update, self.network_meta = result[1], result[2]
+        if now() - self.network_meta_last_update > 3 * NETWORK_META_POLL_SECS:
+            self.network_meta = {}
+        network = self.network_meta
         try:
-            service = self.session.nav.getCurrentService()
-            if service:
-                info = service.info()
-                if info:
-                    artist = self.safe_info_string(info, "sTagArtist")
-                    title = self.safe_info_string(info, "sTagTitle")
-                    album = self.safe_info_string(info, "sTagAlbum")
-                    organization = self.safe_info_string(info, "sTagOrganization")
-                    raw = self.safe_info_string(info, "sTagComment")
+            info = self.session.nav.getCurrentService().info()
         except Exception:
-            pass
-        merged = title or raw
-        if merged and not artist and u" - " in merged:
-            parts = merged.split(u" - ", 1)
-            if len(parts) == 2:
-                artist = artist or parts[0].strip()
-                title = parts[1].strip()
-        network = dict(self.network_meta or {})
-        used_network = False
-        if not title:
-            network_title = to_text(network.get('title', '')).strip()
-            if network_title:
-                title = network_title
-                used_network = True
-        if (not artist or artist == u'-'):
-            network_artist = to_text(network.get('artist', '')).strip()
-            if network_artist:
-                artist = network_artist
-                used_network = True
-        if not album:
-            network_album = to_text(network.get('album', '')).strip() or to_text(network.get('program', '')).strip() or to_text(network.get('stream_name', '')).strip()
-            if network_album:
-                album = network_album
-                used_network = True
-        if not raw:
-            raw = to_text(network.get('radio_text', '')).strip() or to_text(network.get('raw_title', '')).strip()
-        if not title:
-            title = fallback_name
-        if not artist:
-            artist = u"-"
-        if not album:
-            album = organization or to_text(network.get('stream_description', '')).strip() or u"-"
-        meta_blob = u"%s|%s|%s" % (title, artist, album)
-        if meta_blob != self.last_meta_blob:
-            self.last_meta_blob = meta_blob
-            self["np_title"].setText(tr("title_fmt", title))
-            self["np_artist"].setText(tr("artist_fmt", artist))
-            self["np_album"].setText(tr("album_fmt", album))
-        has_service_meta = bool((title and title != fallback_name) or (artist and artist != u'-') or (organization and organization != u'-'))
-        has_network_meta = bool(network.get('title') or network.get('artist') or network.get('radio_text') or network.get('program') or network.get('stream_name'))
-        if has_network_meta or used_network:
-            self["np_status"].setText(tr("metadata_network_active") if has_service_meta else tr("metadata_active"))
-            detail_parts = []
-            radio_text = to_text(network.get('radio_text', '')).strip() or to_text(network.get('raw_title', '')).strip() or raw
-            stream_name = to_text(network.get('stream_name', '')).strip()
-            if radio_text:
-                detail_parts.append(shorten_text(radio_text, 42 if self.is_fhd else 22))
-            elif stream_name:
-                detail_parts.append(shorten_text(stream_name, 42 if self.is_fhd else 22))
-            updated_at = to_text(network.get('updated_at', '')).strip()
-            if updated_at:
-                detail_parts.append(updated_at)
-            self.set_footer_metadata(network.get('source_kind', 'service'), u" • ".join([x for x in detail_parts if x]))
-            current = self.get_current_station()
-            if current and station and to_text(current.get('name')) == to_text(station.get('name')) and to_text(current.get('url')) == to_text(station.get('url')):
-                desc_parts = []
-                base_desc = to_text(station.get('description', u'')).strip()
-                if base_desc and base_desc != u'-':
-                    desc_parts.append(base_desc)
-                if radio_text and radio_text != base_desc:
-                    desc_parts.append(radio_text)
-                self["station_desc"].setText(shorten_text(u"\n\n".join(desc_parts), 280 if self.is_fhd else 150))
-        elif has_service_meta:
-            self["np_status"].setText(tr("metadata_active"))
-            self.set_footer_metadata('service', shorten_text(u"%s • %s" % (artist, title) if artist != u'-' else title, 62 if self.is_fhd else 34))
-        else:
-            self["np_status"].setText(tr("metadata_missing"))
-            if self.footer_mode != 'default':
-                self.set_footer_default()
+            info = None
+        title = self.safe_info_string(info, "sTagTitle")
+        artist = self.safe_info_string(info, "sTagArtist")
+        album = self.safe_info_string(info, "sTagAlbum")
+        comment = self.safe_info_string(info, "sTagComment")
+        if title in (station["name"], self.playing_url, "-"):
+            title = u""
+        if not title and " - " in comment:
+            title = comment
+        if not artist and " - " in title:
+            artist, title = [part.strip() for part in title.split(" - ", 1)]
+        source = u"Enigma2" if title or artist else u""
+        if source:
+            self.service_metadata_at = now()
+        # A previous network sample must never supply the artist for a new service title.
+        if not title and not artist:
+            title = network.get("title") or network.get("radio_text") or network.get("program")
+            artist = network.get("artist")
+            album = network.get("album") or network.get("program") or network.get("stream_name")
+            if title or artist:
+                source = {"endpoint": u"API", "hybrid": u"ICY + API"}.get(network.get("source_kind"), u"ICY")
+        values = (title, artist, album, source)
+        if values == self.last_meta_blob:
+            return
+        self.last_meta_blob = values
+        self["np_title"].setText(title or (station["name"] if artist else tr("metadata_missing")))
+        self["np_artist"].setText(artist or u"")
+        self.optional_label("np_album", album if album and album != title else u"")
+        if self.theme == "default" and source:
+            source = u"%s    /    %s" % (source, tr("metadata_active" if source == "Enigma2" else "metadata_network_active"))
+        self["np_status"].setText(source or u"RADIO")
 
     def show_details(self):
         if self.consume_screensaver_key():
@@ -4050,7 +3955,7 @@ class NeoRadioMain(Screen):
         if not station:
             self.open_about()
             return
-        text = tr("details_text", PLUGIN_VERSION, to_text(station.get("name", u"-")), to_text(station.get("genre", u"-")), to_text(station.get("country", u"-")), to_text(station.get("bitrate", u"-")), to_text(station.get("description", u"-")), to_text(station.get("url", u"-")), to_text(station.get("homepage", u"-")))
+        text = tr("details_text", PLUGIN_VERSION, to_text(station.get("name", u"-")), to_text(station.get("genre", u"-")), to_text(station.get("country", u"-")), to_text(station.get("bitrate", u"-")), to_text(station.get("description", u"-")), radio.public_host(station.get("url")) or u"-", radio.public_host(station.get("homepage")) or u"-")
         try:
             self.session.open(MessageBox, text, MessageBox.TYPE_INFO)
         except Exception:
@@ -4093,6 +3998,10 @@ class NeoRadioMain(Screen):
             return
         self.touch_activity()
         options = []
+        if self.playing_station_data:
+            options.append((tr("locate"), ("locate", None)))
+            options.append((tr("stop"), ("stop", None)))
+        options.append((tr("sleep"), ("sleep", None)))
         options.append((tr("menu_choose_filter"), ("choose_filter", None)))
         options.append((tr("menu_search"), ("open_search", None)))
         options.append((tr("menu_clear_search"), ("search", text_type(""))))
@@ -4122,7 +4031,13 @@ class NeoRadioMain(Screen):
         value = answer[1]
         action = value[0]
         payload = value[1]
-        if action == "filter":
+        if action == "locate":
+            self.locate_station()
+        elif action == "sleep":
+            self.choose_sleep()
+        elif action == "stop":
+            self.stop_radio()
+        elif action == "filter":
             self.current_filter = to_text(payload)
             self.refresh_list()
         elif action == "choose_filter":
@@ -4166,6 +4081,7 @@ class NeoRadioMain(Screen):
             self.check_github_updates()
         elif action == "reload":
             self.clear_picon_cache()
+            self.base_stations = load_stations()
             self.refresh_list(select_name=to_text(config.plugins.neoradio.last_station.value), select_url=to_text(getattr(config.plugins.neoradio, "last_url", "").value))
             self.update_picon(self.get_picon_station())
             self["status_label"].setText(tr("status_prefix", tr("reloaded")))
@@ -4384,6 +4300,8 @@ class NeoRadioMain(Screen):
         self["status_label"].setText(tr("status_prefix", tr("theme_set", audio_theme_label(value))))
 
     def audio_toggle_theme_shortcut(self):
+        if self.consume_screensaver_key():
+            return
         current = to_text(getattr(config.plugins.neoradio.audio_theme, 'value', 'dark')).strip().lower()
         value = 'blue' if current == 'dark' else 'dark'
         config.plugins.neoradio.audio_theme.value = value
@@ -4492,124 +4410,77 @@ class NeoRadioMain(Screen):
         info = self.github_check_result or {}
         remote_version = to_text(info.get('version', u'')).strip()
         if is_remote_version_newer(remote_version, PLUGIN_VERSION):
-            ipk_url = extract_manifest_ipk_url(info)
-            if not ipk_url:
+            package = select_package(info)
+            if not package:
                 self.session.open(MessageBox, tr("github_missing_ipk"), MessageBox.TYPE_INFO, timeout=8)
                 return
+            self.github_update_info = package
             changelog = to_text(info.get('changelog', u'-')).strip() or u'-'
-            self.github_update_info = {
-                'version': remote_version,
-                'ipk': ipk_url,
-                'sha256': to_text(info.get('sha256', u'')).strip(),
-                'changelog': changelog,
-            }
             prompt = tr("github_install_prompt", remote_version, changelog)
             self.session.openWithCallback(self.github_install_prompt_callback, MessageBox, prompt, MessageBox.TYPE_YESNO)
         else:
             self.session.open(MessageBox, tr("github_up_to_date"), MessageBox.TYPE_INFO, timeout=6)
 
     def github_install_prompt_callback(self, answer):
-        if not answer:
+        if not answer or self.github_update_running or self.closed_radio:
             return
-        info = self.github_update_info or {}
-        ipk_url = to_text(info.get('ipk', u'')).strip()
-        remote_version = to_text(info.get('version', u'')).strip() or u'?'
-        if not ipk_url:
-            self.session.open(MessageBox, tr("github_missing_ipk"), MessageBox.TYPE_INFO, timeout=8)
-            return
-        self.install_github_update(ipk_url, remote_version)
-
-    def install_github_update(self, ipk_url, remote_version):
         self.touch_activity()
-        if self.github_update_running:
-            self.session.open(MessageBox, tr("github_update_busy"), MessageBox.TYPE_INFO, timeout=5)
-            return
-        self["status_label"].setText(tr("status_prefix", tr("github_installing", remote_version)))
-        self.github_update_info['version'] = remote_version
-        self.github_update_info['ipk'] = to_text(ipk_url).strip()
-        self.github_update_result = None
-        self.github_update_error = None
-        if threading is None:
-            try:
-                self.github_update_result = prepare_update_ipk(
-                    self.github_update_info['ipk'],
-                    remote_version,
-                    to_text(self.github_update_info.get('sha256', u'')).strip() or None,
-                )
-            except Exception as e:
-                self.github_update_error = to_text(e)
-            self.finish_github_update_download()
-            return
+        self.github_update_result = self.github_update_error = None
         self.github_update_running = True
+        self["status_label"].setText(tr("github_installing", self.github_update_info["version"]))
         try:
             worker = threading.Thread(target=self.github_update_worker)
-            worker.setDaemon(True)
+            worker.daemon = True
             worker.start()
             self.github_update_timer.start(300)
-        except Exception as e:
-            self.github_update_running = False
-            self.github_update_error = to_text(e)
-            self.finish_github_update_download()
+        except Exception as error:
+            self.github_update_error = to_text(error)
+            self.on_github_update_timer()
 
     def github_update_worker(self):
         try:
-            self.github_update_result = prepare_update_ipk(
-                to_text(self.github_update_info.get('ipk', u'')).strip(),
-                to_text(self.github_update_info.get('version', u'')).strip(),
-                to_text(self.github_update_info.get('sha256', u'')).strip() or None,
-            )
-            self.github_update_error = None
-        except Exception as e:
-            self.github_update_result = None
-            self.github_update_error = to_text(e)
+            self.github_update_result = prepare_update(self.github_update_info)
+            if self.closed_radio:
+                remove_download(self.github_update_result)
+        except Exception as error:
+            self.github_update_error = to_text(error)
 
     def on_github_update_timer(self):
         if self.github_update_result is None and self.github_update_error is None:
             return
-        try:
-            self.github_update_timer.stop()
-        except Exception:
-            pass
-        self.github_update_running = False
-        self.finish_github_update_download()
-
-    def finish_github_update_download(self):
-        remote_version = to_text(self.github_update_info.get('version', u'?'))
-        if self.github_update_error:
-            try:
-                if os.path.exists(UPDATE_TEMP_IPK):
-                    os.remove(UPDATE_TEMP_IPK)
-            except Exception:
-                pass
-            self.session.open(MessageBox, tr("github_download_fail", remote_version, self.github_update_error), MessageBox.TYPE_INFO, timeout=12)
+        self.github_update_timer.stop()
+        info = self.github_update_info
+        if self.github_update_error is not None:
+            self.github_update_running = False
+            msg = tr("github_download_fail", info["version"], self.github_update_error)
+            self["status_label"].setText(tr("github_error"))
+            self.session.open(MessageBox, msg, MessageBox.TYPE_INFO, timeout=12)
             return
-        cmd = 'opkg install --force-reinstall "%s"' % UPDATE_TEMP_IPK
-        if ComponentsConsole is not None:
-            try:
+        args = [info["manager"], "install" if info["suffix"] == "ipk" else "-i", self.github_update_result]
+        try:
+            if ComponentsConsole is not None:
                 self.github_console = ComponentsConsole()
-                self.github_console.ePopen(cmd, self.github_install_finished)
-                return
-            except Exception:
-                self.github_console = None
-        retval = os.system(cmd)
-        self.github_install_finished(text_type(''), retval, None)
+                self.github_console.ePopen(" ".join(args), self.github_install_finished)
+            else:
+                self.github_install_finished("", subprocess.call(args))
+        except Exception as error:
+            self.github_install_finished(to_text(error), 1)
 
     def github_install_finished(self, result, retval, extra_args=None):
-        try:
-            if os.path.exists(UPDATE_TEMP_IPK):
-                os.remove(UPDATE_TEMP_IPK)
-        except Exception:
-            pass
-        remote_version = to_text((self.github_update_info or {}).get('version', u'?'))
+        remove_download(self.github_update_result)
+        self.github_update_running = False
+        if self.closed_radio:
+            return
+        remote_version = self.github_update_info["version"]
         if retval == 0:
-            self.session.openWithCallback(self.github_restart_callback, MessageBox, tr("github_install_ok", remote_version), MessageBox.TYPE_YESNO)
+            self["status_label"].setText(tr("github_restart_later"))
+            self.session.openWithCallback(self.github_restart_callback, MessageBox,
+                                          tr("github_install_ok", remote_version), MessageBox.TYPE_YESNO)
         else:
-            output = to_text(result).strip()
-            if not output:
-                output = u'opkg returned code %s' % to_text(retval)
-            if len(output) > 700:
-                output = output[-700:]
-            self.session.open(MessageBox, tr("github_install_fail", remote_version, output), MessageBox.TYPE_INFO, timeout=12)
+            self["status_label"].setText(tr("github_error"))
+            output = to_text(result).strip()[-700:] or u"Exit code %s" % retval
+            msg = tr("github_install_fail", remote_version, output)
+            self.session.open(MessageBox, msg, MessageBox.TYPE_INFO, timeout=12)
 
     def github_restart_callback(self, answer):
         if answer:
@@ -4620,7 +4491,7 @@ class NeoRadioMain(Screen):
                     return
                 except Exception:
                     pass
-            os.system('(sleep 1; killall -9 enigma2) >/dev/null 2>&1 &')
+            self["status_label"].setText(tr("github_restart_later"))
         else:
             self["status_label"].setText(tr("status_prefix", tr("github_restart_later")))
 
@@ -4641,28 +4512,41 @@ class NeoRadioMain(Screen):
     def close_plugin(self):
         if self.consume_screensaver_key():
             return
-        self.touch_activity()
-        self.network_meta_worker_id += 1
-        for timer_obj in (getattr(self, 'timer', None), getattr(self, 'saver_timer', None), getattr(self, 'audio_anim_timer', None), getattr(self, 'rb_auto_timer', None), getattr(self, 'rb_manual_timer', None), getattr(self, 'remote_picon_timer', None), getattr(self, 'github_update_timer', None), getattr(self, 'github_check_timer', None)):
-            try:
-                if timer_obj is not None:
-                    timer_obj.stop()
-            except Exception:
-                pass
-        if not config.plugins.neoradio.keep_playing.value:
-            try:
-                if self.previous_service is not None:
-                    self.session.nav.playService(self.previous_service)
-                else:
-                    self.session.nav.stopService()
-            except Exception:
-                try:
-                    self.session.nav.stopService()
-                except Exception:
-                    pass
-        self.current_service = None
-        self.playing_station_data = None
+        if self.github_update_running:
+            self["status_label"].setText(tr("github_update_busy"))
+            return
+        self.shutdown()
         self.close()
+
+    def shutdown(self):
+        global _kept_service
+        if self.closed_radio:
+            return
+        self.closed_radio = True
+        events = getattr(self.session.nav, "event", [])
+        if self.playback_event in events:
+            events.remove(self.playback_event)
+        if self.github_update_result and self.github_console is None:
+            remove_download(self.github_update_result)
+        self.cancel_request()
+        self.network_meta_worker_id += 1
+        self.remote_picon_worker_id += 1
+        for timer_obj in (self.timer, self.saver_timer, self.rb_auto_timer, self.rb_manual_timer,
+                          self.remote_picon_timer, self.github_update_timer, self.github_check_timer):
+            timer_obj.stop()
+        try:
+            nav = self.session.nav
+            owned = self.owns_service()
+            if owned and self.playing_station_data and config.plugins.neoradio.keep_playing.value:
+                _kept_service = (self.current_service, self.previous_service, self.playing_station_data,
+                                 self.playing_url, self.started_at)
+            elif owned or (self.silenced and nav.getCurrentlyPlayingServiceReference() is None):
+                if self.previous_service is not None:
+                    nav.playService(self.previous_service)
+                elif owned:
+                    nav.stopService()
+        except Exception:
+            pass
 
 
 def main(session, **kwargs):

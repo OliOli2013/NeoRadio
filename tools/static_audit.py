@@ -63,11 +63,14 @@ def main():
     version_match = re.search(r'^PLUGIN_VERSION\s*=\s*[\"\']([^\"\']+)', src, re.M)
     version = version_match.group(1) if version_match else ''
     control = parse_control(CONTROL)
-    check(version == '3.1.0', 'unexpected PLUGIN_VERSION: %s' % version)
-    check(control.get('Version') == version, 'control/plugin version mismatch')
-    # NeoRadio 3.1 footer verification
-    check('self["credits_footer"] = Label' in src, 'missing fixed author footer Label')
-    check(src.count('name="credits_footer"') == 2, 'footer must exist in HD and FHD skin')
+    check(bool(re.fullmatch(r"\d+\.\d+\.\d+", version)), "invalid plugin version")
+    check(control.get("Version") == version, "control/plugin version mismatch")
+    sys.path.insert(0, PLUGIN_DIR)
+    from skin_layouts import create_theme_skin
+    generated = [create_theme_skin(theme, fhd, os.path.join(PLUGIN_DIR, "skins"))
+                 for theme in ("default", "future", "retro") for fhd in (True, False)]
+    for xml in generated:
+        check('name="credits_footer"' in xml, "missing author footer")
     check(control.get('Package') == 'enigma2-plugin-extensions-neoradio', 'unexpected package name')
     check('RADIO_BROWSER_ONLY_MODE = False' in src, 'Radio-Browser-only mode must be disabled')
     m = re.search(r'^RADIO_BROWSER_DEFAULT_LIMIT\s*=\s*(\d+)', src, re.M)
@@ -77,14 +80,14 @@ def main():
     check('wget ' not in src and "wget\\n" not in src, 'shell wget reference still present in plugin.py')
 
     # Parse every embedded Enigma2 skin XML string.
-    skins = []
+    skins = list(generated)
     for node in ast.walk(tree):
         value = getattr(node, 'value', None)
         if isinstance(value, str) and '<screen ' in value:
             value = value.strip()
             if value not in skins:
                 skins.append(value)
-    check(len(skins) >= 4, 'expected HD/FHD main + About skins')
+    check(len(skins) >= 8, 'expected HD/FHD main + About skins')
     for idx, xml_text in enumerate(skins):
         try:
             root = ET.fromstring(xml_text)

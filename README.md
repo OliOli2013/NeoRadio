@@ -1,102 +1,83 @@
-# NeoRadio for Enigma2
+# NeoRadio 3.3.0 dla Enigma2
 
-**NeoRadio** is an internet-radio plugin for Enigma2 receivers. The public 3.2.1 release includes rebuilt Retro and Future screens for HD and Full HD; playback, favorites and Radio-Browser behavior are unchanged.
+Radio internetowe z polskim i angielskim interfejsem, katalogiem Radio Browser, historią, ulubionymi i obsługą własnych stacji. Autor **Paweł Pawełek** · [AIO TunerHub](https://aio-iptv-projekt.pages.dev/)
 
-The plugin keeps compatibility-oriented code for **Python 2.7 and Python 3 Enigma2 images**, while improving network handling, Radio-Browser integration, picon caching, update validation and the visual identity used by the AIO projects.
+[**Pobierz IPK**](https://raw.githubusercontent.com/OliOli2013/NeoRadio/main/releases/enigma2-plugin-extensions-neoradio_3.3.0_all.ipk) · [**Pobierz DEB**](https://raw.githubusercontent.com/OliOli2013/NeoRadio/main/releases/enigma2-plugin-extensions-neoradio_3.3.0_all.deb) · [SHA-256](releases/SHA256_3.3.0.txt) · [Co nowego w 3.3.0](CHANGELOG_3_3_0.md)
 
-Project website: **https://aio-iptv-projekt.pages.dev/**  
-Repository: **https://github.com/OliOli2013/NeoRadio**  
-Author: **Paweł Pawełek**
+![NeoRadio Studio — podgląd z przykładowymi danymi](docs/previews/studio-fhd.jpg)
 
-## Download 3.2.1
+Na podglądzie gra Radio 357. Zaznaczenie Radia Eska pokazuje jego opis. Dopiero naciśnięcie **OK** zmienia stację.
 
-[IPK (OPKG)](https://github.com/OliOli2013/NeoRadio/releases/download/v3.2.1/enigma2-plugin-extensions-neoradio_all.ipk) · [DEB (DPKG)](https://github.com/OliOli2013/NeoRadio/releases/download/v3.2.1/enigma2-plugin-extensions-neoradio_all.deb) · [Release](https://github.com/OliOli2013/NeoRadio/releases/tag/v3.2.1) · [Changes](CHANGELOG_3_2_1.md)
+## Instalacja i aktualizacja
 
-The repository's in-plugin update manifest still lists 3.1.0. If the tuner does not offer 3.2.1, download the correct package from the release above and install it manually. To switch screens, choose **Menu → Skin interfejsu** and reopen NeoRadio.
+1. Na tunerze z OPKG i NeoRadio 3.2.1 wybierz **MENU → Sprawdź / zainstaluj aktualizacje z GitHub**. Zaakceptuj pobranie 3.3.0.
+2. Przy ręcznej instalacji wybierz **IPK dla OPKG** lub **DEB dla DPKG**. Skopiuj odpowiedni plik do katalogu /tmp i użyj lokalnego instalatora pakietów w odbiorniku. Przy przejściu ze starszej wersji na DPKG użyj instalacji ręcznej.
+3. Uruchom ponownie interfejs Enigma2. Zachowaj dotychczasowe ustawienia i pliki stacji.
 
-## Main features
+Można też wykonać jedno polecenie zgodne z menedżerem pakietów odbiornika.
 
-- internet radio playback through Enigma2 service reference 4097
-- Radio-Browser station download by country (background worker where available)
-- fallback mirror discovery if the configured Radio-Browser endpoints fail
-- automatic first-run Radio-Browser cache population (system country, with PL fallback)
-- local/custom station support through `/etc/enigma2/neoradio_user_stations.json`
-- favorites and recently played history
-- station filters, search and language grouping
-- Enigma2 / ICY / optional JSON-text endpoint metadata
-- SAT/IPTV/local picon lookup and remote logo cache
-- album/cover artwork support
-- optional screensaver overlay
-- audio balance, treble and bass controls where supported by the receiver/audio stack
-- Polish and English user interface
-- GitHub update checking with package validation
-- AIO-family dark navy / cyan / gold visual identity
-- built-in About screen with project website and QR code
+~~~sh
+opkg install /tmp/enigma2-plugin-extensions-neoradio_3.3.0_all.ipk
+~~~
 
-## Remote control
+~~~sh
+dpkg -i /tmp/enigma2-plugin-extensions-neoradio_3.3.0_all.deb
+~~~
 
-- **OK / Green** – play selected station
-- **Red / Exit** – close NeoRadio
-- **Yellow** – favorite on/off
-- **Blue** – filters/bouquets
-- **Menu** – settings and tools
-- **Info** – station details
-- **1 / 3** – balance left/right
-- **4 / 6** – treble down/up
-- **7 / 9** – bass down/up
-- **5** – reset audio controls
-- **0** – change audio-control visual theme
-- **Volume +/- / Mute** – receiver volume controls
+[Manifest aktualizatora](manifest.json) wskazuje pliki w katalogu releases. Paczki IPK i DEB używają tego samego archiwum ar i dlatego mają identyczne sumy SHA-256. Wersja 3.3.0 sprawdza przed instalacją sumę, nazwę i wersję paczki. Automatyczny restart GUI wymaga potwierdzenia.
 
-## Station sources in 3.0.0
+## Pilot
 
-NeoRadio merges and deduplicates the following sources instead of forcing the Radio-Browser cache to replace everything:
+| Przycisk | Działanie |
+| --- | --- |
+| OK lub zielony | Uruchom zaznaczoną stację |
+| Góra i dół | Zmień podświetlenie wiersza |
+| Lewo i prawo | Przejdź do poprzedniej lub następnej strony |
+| Żółty | Dodaj lub usuń zaznaczony strumień z ulubionych |
+| Niebieski | Filtry, kraje, gatunki, języki, ostatnie stacje i ulubione |
+| 2 | Wyszukaj w bieżącym filtrze, również bez polskich znaków |
+| 8 | Ustaw lub anuluj wyłącznik czasowy |
+| MENU | Pokaż słuchaną stację, zatrzymaj radio, zmień ustawienia lub sprawdź aktualizację |
+| INFO | Szczegóły zaznaczonej stacji |
+| 1 i 3 · 4 i 6 · 7 i 9 | Ustawienia balansu, wysokich i niskich tonów |
+| 5 · 0 | Reset ustawień audio · zmiana koloru wskaźników |
+| EXIT lub czerwony | Wybudź wygaszacz lub zamknij wtyczkę |
 
-1. packaged `stations.json`
-2. `/etc/enigma2/neoradio_user_stations.json`
-3. `/etc/enigma2/neoradio_radiobrowser_stations.json`
+Znak **>** wskazuje słuchaną stację, a gwiazdka oznacza ulubione. Wyłącznik działa przez 15–120 minut w otwartym NeoRadio, także podczas pracy wygaszacza. Po upływie czasu radio milknie. Tuner pozostaje włączony. Zamknięcie wtyczki anuluje wyłącznik, również przy włączonym odtwarzaniu w tle.
 
-The packaged database may remain intentionally small/empty. On a normal network-connected receiver NeoRadio populates the Radio-Browser cache automatically. Custom stations remain available and are no longer ignored by the Radio-Browser mode used in 2.1.
+Paski audio pokazują ustawienia. W trybie bezpiecznym zmiana balansu nie przestawia systemowej głośności kanałów. Regulacja tonów wymaga odpowiednich sterowników odbiornika. Kodowanie stacji, HTTPS, HLS i metadane zależą również od serwera oraz odtwarzacza w danym obrazie Enigma2.
 
-## Safe update model
+## Wygląd
 
-The updater now:
+Wybierz **MENU → Skin interfejsu**, zamknij NeoRadio i otwórz ponownie. Podglądy powstały z układów XML wtyczki, na danych przykładowych. Krój pisma i logo mogą się różnić na odbiorniku.
 
-- accepts an HTTPS manifest
-- downloads the IPK without a shell-built `wget` command
-- limits update size
-- supports SHA-256 verification from `manifest.json`
-- reads the IPK `control` archive before installation
-- verifies package name and expected version
-- installs only after validation
-- uses Enigma2 `TryQuitMainloop` for GUI restart when available
+| Motyw | HD | Full HD |
+| --- | --- | --- |
+| Studio | [HD](docs/previews/studio-hd.jpg) | [Full HD](docs/previews/studio-fhd.jpg) |
+| Retro | [HD](docs/previews/retro-hd.jpg) | [Full HD](docs/previews/retro-fhd.jpg) |
+| Future | [HD](docs/previews/future-hd.jpg) | [Full HD](docs/previews/future-fhd.jpg) |
 
-## Historical build notes (3.1.0)
+![NeoRadio Retro — podgląd](docs/previews/retro-hd.jpg)
 
-On Linux with Python 3:
+![NeoRadio Future — podgląd](docs/previews/future-hd.jpg)
 
-```bash
-./release/build_ipk.sh
-```
+## Własne stacje
 
-Output is written to `releases/enigma2-plugin-extensions-neoradio_3.1.0_all.ipk`.
+Zapisz listę JSON w pliku /etc/enigma2/neoradio_user_stations.json. [Przykład](pkgroot/etc/enigma2/neoradio_user_stations.json.example) zawiera też pola dla logo i metadanych. Wybierz ponowne wczytanie stacji w MENU. Przy identycznym adresie pierwszeństwo ma wpis użytkownika, potem aktualna lista Radio Browser i baza z paczki. Historia obejmuje do 30 pozycji.
 
-Run the static audit:
+## Testy i budowanie
 
-```bash
-python3 tools/static_audit.py
-```
+~~~sh
+sh tools/check_release.sh
+python3 tools/verify_packages.py releases
+~~~
 
-## Important compatibility note
+Skrypt sprawdza układy, symuluje obsługę pilota i odtwarzacza, uruchamia lokalny serwer testowy, a potem buduje i sprawdza obie paczki w build/current. Wymaga Pythona 3, ar, dpkg-deb i sha256sum. Podglądy odtwarza polecenie **python3 tools/preview_skins.py** z Pillow i DejaVu Sans. Przy przygotowywaniu nowej wersji **python3 tools/build_release.py --publish** aktualizuje lokalne pliki wydania i manifesty.
 
-Static validation cannot replace testing on real Enigma2 hardware. Before publishing the release broadly, test at minimum one Python 2 image and one Python 3 image, both HD and Full HD GUI layouts, stream playback, metadata, picons, Radio-Browser download and self-update.
+Kod wtyczki zachowuje składnię zgodną ze starszymi wydaniami Pythona. Testy automatyczne wykonano na Pythonie 3.12 i 3.13, bez fizycznego tunera i bez uruchamiania na Pythonie 2.7.
 
-See `AUDIT_3.0.0_PL.md` for the detailed audit and `CHANGELOG_3.0.0.md` for the release changes.
+## English
 
+Use **IPK** for OPKG and **DEB** for DPKG. Install the matching package, restart the Enigma2 GUI and open NeoRadio. **OK** plays a station, **yellow** toggles a favourite, **blue** opens filters, **2** searches and **8** sets a sleep timer that stops radio while the plugin is open. **MENU** offers playback, themes, screensaver and updates. Reopen the plugin after changing the theme. The screenshots above are illustrative renders of the real layouts.
 
-## NeoRadio 3.1.0 — UI refresh
-- A fixed, centered author/version credit beneath remote-control color buttons (HD and FHD).
-- Subtle cyan section accents; improved yellow-key label contrast.
-- Existing dynamic source-metadata footer remains unchanged.
-- Playback, Radio-Browser, favorites, picon lookup, screensaver, audio and settings logic unchanged.
-- Builds both IPK and DEB. See `README_UPGRADE_3_1_0_PL.md`.
+[License](LICENSE)
