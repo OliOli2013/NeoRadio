@@ -1,10 +1,12 @@
-# NeoRadio 3.3.0 dla Enigma2
+# NeoRadio 3.3.1 dla Enigma2
 
-[Wydanie 3.3.0 · 12.12.2026](https://aio-iptv-projekt.pages.dev/plugin-neoradio) · [Archiwum dokumentacji](docs/archive/README.md)
+[Wydanie 3.3.1 · 19.12.2026](https://aio-iptv-projekt.pages.dev/plugin-neoradio) · [Archiwum dokumentacji](docs/archive/README.md)
+
+VOL+ i VOL− zmieniają głośność o 1. Pasek głośności i stan wyciszenia w Studio, Retro i Future. Wyszukiwanie po kilku słowach w dowolnej kolejności.
 
 Radio internetowe z polskim i angielskim interfejsem, katalogiem Radio Browser, historią, ulubionymi i obsługą własnych stacji. Autor **Paweł Pawełek** · [AIO TunerHub](https://aio-iptv-projekt.pages.dev/)
 
-[**Pobierz IPK**](https://raw.githubusercontent.com/OliOli2013/NeoRadio/main/releases/enigma2-plugin-extensions-neoradio_3.3.0_all.ipk) · [**Pobierz DEB**](https://raw.githubusercontent.com/OliOli2013/NeoRadio/main/releases/enigma2-plugin-extensions-neoradio_3.3.0_all.deb) · [SHA-256](releases/SHA256_3.3.0.txt) · [Co nowego w 3.3.0](CHANGELOG_3_3_0.md)
+[**Pobierz IPK**](https://raw.githubusercontent.com/OliOli2013/NeoRadio/main/releases/enigma2-plugin-extensions-neoradio_3.3.1_all.ipk) · [**Pobierz DEB**](https://raw.githubusercontent.com/OliOli2013/NeoRadio/main/releases/enigma2-plugin-extensions-neoradio_3.3.1_all.deb) · [SHA-256](releases/SHA256_3.3.1.txt) · [Co nowego w 3.3.1](CHANGELOG_3_3_1.md)
 
 ![NeoRadio Studio — podgląd z przykładowymi danymi](docs/previews/studio-fhd.jpg)
 
@@ -12,26 +14,28 @@ Na podglądzie gra Radio 357. Zaznaczenie Radia Eska pokazuje jego opis. Dopiero
 
 ## Instalacja i aktualizacja
 
-1. Na tunerze z OPKG i NeoRadio 3.2.1 wybierz **MENU → Sprawdź / zainstaluj aktualizacje z GitHub**. Zaakceptuj pobranie 3.3.0.
+1. W NeoRadio 3.3.0 lub na tunerze z OPKG i NeoRadio 3.2.1 wybierz **MENU → Sprawdź / zainstaluj aktualizacje z GitHub**. Zaakceptuj pobranie 3.3.1.
 2. Przy ręcznej instalacji wybierz **IPK dla OPKG** lub **DEB dla DPKG**. Skopiuj odpowiedni plik do katalogu /tmp i użyj lokalnego instalatora pakietów w odbiorniku. Przy przejściu ze starszej wersji na DPKG użyj instalacji ręcznej.
 3. Uruchom ponownie interfejs Enigma2. Zachowaj dotychczasowe ustawienia i pliki stacji.
 
 Można też wykonać jedno polecenie zgodne z menedżerem pakietów odbiornika.
 
 ~~~sh
-opkg install /tmp/enigma2-plugin-extensions-neoradio_3.3.0_all.ipk
+opkg install /tmp/enigma2-plugin-extensions-neoradio_3.3.1_all.ipk
 ~~~
 
 ~~~sh
-dpkg -i /tmp/enigma2-plugin-extensions-neoradio_3.3.0_all.deb
+dpkg -i /tmp/enigma2-plugin-extensions-neoradio_3.3.1_all.deb
 ~~~
 
-[Manifest aktualizatora](manifest.json) wskazuje pliki w katalogu releases. Paczki IPK i DEB używają tego samego archiwum ar i dlatego mają identyczne sumy SHA-256. Wersja 3.3.0 sprawdza przed instalacją sumę, nazwę i wersję paczki. Automatyczny restart GUI wymaga potwierdzenia.
+[Manifest aktualizatora](manifest.json) wskazuje pliki w katalogu releases. Paczki IPK i DEB używają tego samego archiwum ar i dlatego mają identyczne sumy SHA-256. Wersja 3.3.1 sprawdza przed instalacją sumę, nazwę i wersję paczki. Automatyczny restart GUI wymaga potwierdzenia.
 
 ## Pilot
 
 | Przycisk | Działanie |
 | --- | --- |
+| VOL+ / VOL− | Zmień głośność o 1, także przy wygaszaczu |
+| MUTE | Wycisz lub przywróć dźwięk |
 | OK lub zielony | Uruchom zaznaczoną stację |
 | Góra i dół | Zmień podświetlenie wiersza |
 | Lewo i prawo | Przejdź do poprzedniej lub następnej strony |

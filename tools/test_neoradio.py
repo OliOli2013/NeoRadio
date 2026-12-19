@@ -350,6 +350,82 @@ class PlayerTest(unittest.TestCase):
         self.assertEqual(s.session.nav.current.url, "tv")
         self.assertEqual(len(s.session.nav.starts), 2)
 
+    def test_one_point_steps_for_all_skins(self):
+        for theme, width in itertools.product(("default", "future", "retro"), (1280, 1920)):
+            with self.subTest(theme=theme, width=width):
+                screen = e2.screen(theme, width)
+                mixer = types.SimpleNamespace(level=38, muted=False)
+                def write(left, right):
+                    self.assertEqual(left, right)
+                    mixer.level = left
+                mixer.getVolume = lambda: mixer.level
+                mixer.setVolume = write
+                mixer.isMuted = lambda: mixer.muted
+                mixer.volumeToggleMute = lambda: setattr(mixer, "muted", not mixer.muted)
+                mixer.volumeUp = lambda: self.fail("Never use the image's default step")
+                screen.get_audio_volume_controller = lambda: mixer
+                status = screen["status_label"].text
+                screen.show_screensaver_overlay()
+                for key, expected in (("volumeUp", 39), ("volumeUpLong", 39), ("volumeUp", 40),
+                                      ("volumeUpStop", 40), ("volumeDown", 39)):
+                    screen["actions"][key]()
+                    self.assertFalse(screen.saver_visible)
+                    self.assertEqual(mixer.level, expected)
+                    self.assertEqual(screen["volume_card"].value, expected)
+                    self.assertIn("%s%%" % expected, screen["volume_label"].text)
+                self.assertEqual(screen["status_label"].text, status)
+                screen.volume_mute()
+                self.assertIn(p.tr("volume_muted"), screen["volume_label"].text)
+                self.assertEqual(screen["volume_card"].value, 0)
+                screen.volume_mute()
+                self.assertEqual(screen["volume_card"].value, 39)
+                for value, key in [(0, "volumeDown"), (100, "volumeUp")]:
+                    mixer.level = value
+                    screen["actions"][key]()
+                    self.assertEqual(mixer.level, value)
+                    self.assertEqual(screen["volume_card"].value, value)
+                mixer.level = 27
+                screen.on_timer()
+                self.assertEqual(screen["volume_card"].value, 27)
+                screen.close_plugin()
+
+    def test_stereo_and_unavailable_mixer(self):
+        s = e2.screen()
+        set_level = unittest.mock.Mock()
+        mixer = types.SimpleNamespace(getVolume=lambda: (47, 42), setVolume=set_level)
+        s.get_audio_volume_controller = lambda: mixer
+        s.volume_down()
+        set_level.assert_called_once_with(46, 41)
+        set_level.reset_mock()
+        for value in (None, (), "?", 302, -1):
+            mixer.getVolume = lambda: value
+            s.volume_up()
+            self.assertEqual(s["volume_label"].text, "VOL --")
+        set_level.assert_not_called()
+        s.get_audio_volume_controller = lambda: None
+        s.volume_down()
+        self.assertEqual(s["status_label"].text, p.tr("volume_missing"))
+
+    def test_explicit_step_and_legacy_mute(self):
+        s = e2.screen()
+        mixer = types.SimpleNamespace(getVolumeLeft=lambda: 25, getVolumeRight=lambda: 25,
+                                     volumeUp=unittest.mock.Mock(), volumeDown=unittest.mock.Mock(),
+                                     volumeUnMute=unittest.mock.Mock(), isMuted=lambda: True)
+        s.get_audio_volume_controller = lambda: mixer
+        s.volume_up()
+        s.volume_down()
+        mixer.volumeUp.assert_called_once_with(1, 1)
+        mixer.volumeDown.assert_called_once_with(1, 1)
+        s.volume_mute()
+        mixer.volumeUnMute.assert_called_once_with()
+
+    def test_search_words_in_any_order(self):
+        s = e2.screen()
+        s.search_callback("  lodz   radio  ")
+        self.assertEqual([x["name"] for x in s.filtered_stations], ["Radio Łódź"])
+        s.search_callback("radio lodz muzyka-xyz")
+        self.assertFalse(s.filtered_stations)
+
     def test_volume_safety(self):
         s = e2.screen()
         controller = unittest.mock.Mock()

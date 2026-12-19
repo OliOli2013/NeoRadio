@@ -78,9 +78,11 @@ def sample(theme, width):
     s.audio_treble_value = 2
     s.update_audio_controls_labels()
     s["clock_label"].setText("21:37:05")
-    s.optional_label("hero_date", "12.12.2026  •  sobota")
+    s.optional_label("hero_date", "19.12.2026  •  sobota")
     s["spectrum_label"].setText("26:34")
     s["sleep_label"].setText("Koniec za 18:26")
+    s["volume_label"].setText("VOL  37%")
+    s["volume_card"].setValue(37)
     return s
 
 

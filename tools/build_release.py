@@ -18,8 +18,7 @@ META = dict(line.split(": ", 1) for line in (CONTROL/"control").read_text().spli
 VERSION = META["Version"]
 NAME = "%s_%s_all" % (META["Package"], VERSION)
 URL = "https://raw.githubusercontent.com/OliOli2013/NeoRadio/main/releases/"
-CHANGELOG = ("Nowy ekran Studio, poprawione Retro i Future, szybsza obsługa playlist, "
-             "poprawki ulubionych i autostartu. 2 otwiera wyszukiwanie, 8 wyłącznik czasowy.")
+CHANGELOG = "VOL+ i VOL− zmieniają głośność o 1. Pasek głośności i stan wyciszenia w Studio, Retro i Future. Wyszukiwanie po kilku słowach w dowolnej kolejności."
 
 
 def include(path):

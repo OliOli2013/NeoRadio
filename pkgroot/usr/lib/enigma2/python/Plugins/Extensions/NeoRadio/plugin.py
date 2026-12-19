@@ -87,7 +87,7 @@ except ImportError:
     iPlayableService = None
 from Tools.Directories import resolveFilename, SCOPE_CONFIG
 
-PLUGIN_VERSION = "3.3.0"
+PLUGIN_VERSION = "3.3.1"
 PLUGIN_NAME = "NeoRadio"
 PLUGIN_TITLE = "NeoRadio"
 PLUGIN_DESC = "NeoRadio - internet radio for Enigma2"
@@ -920,6 +920,8 @@ I18N = {
         "radiobrowser_cleared": u"Radio-Browser cache cleared",
         "radiobrowser_busy": u"A Radio-Browser operation is already running.",
         "volume_status": u"Volume: %s",
+        "volume_muted": u"MUTE",
+        "volume_missing": u"Volume unavailable",
         "menu_about": u"Plugin information / project website",
         "about_title": u"NeoRadio • AIO project",
         "about_version": u"Version: %s",
@@ -1086,6 +1088,8 @@ I18N["pl"] = {
     "radiobrowser_cleared": u"Wyczyszczono cache Radio-Browser",
     "radiobrowser_busy": u"Operacja Radio-Browser już trwa.",
     "volume_status": u"Głośność: %s",
+    "volume_muted": u"CISZA",
+    "volume_missing": u"Regulacja głośności niedostępna",
     "menu_about": u"Informacje / strona projektu",
     "about_title": u"NeoRadio • projekt AIO",
     "about_version": u"Wersja: %s",
@@ -2148,6 +2152,7 @@ class NeoRadioMain(Screen):
         self.audio_balance_value = self.get_config_audio_value("audio_balance", 0)
         self.audio_treble_value = self.get_config_audio_value("audio_treble", 0)
         self.audio_bass_value = self.get_config_audio_value("audio_bass", 0)
+        self.volume_display_state = None
         self.audio_master_volume = None
         self.audio_initialized = False
         self.audio_last_left = None
@@ -2201,6 +2206,12 @@ class NeoRadioMain(Screen):
                 "volumeUp": self.volume_up,
                 "volumeDown": self.volume_down,
                 "volumeMute": self.volume_mute,
+                # The repeated key events carry the individual steps. Do not let
+                # a long press turn on acceleration in the global TV keymap.
+                "volumeUpLong": self.volume_key_boundary,
+                "volumeDownLong": self.volume_key_boundary,
+                "volumeUpStop": self.volume_key_boundary,
+                "volumeDownStop": self.volume_key_boundary,
             },
             -1,
         )
@@ -2435,6 +2446,7 @@ class NeoRadioMain(Screen):
             self[name].setText(value)
 
     def apply_language(self):
+        self.refresh_volume(force=True)
         self["list_title"].setText(tr('stations_online'))
         self.optional_label("header_title", u"NeoRadio")
         credit = u"%s    /    Paweł Pawełek    /    AIO Team" % PLUGIN_VERSION
@@ -2634,6 +2646,7 @@ class NeoRadioMain(Screen):
             return
         self["clock_label"].setText(to_text(time.strftime("%H:%M:%S")))
         self.optional_label("hero_date", format_ui_date(with_weekday=True))
+        self.refresh_volume()
         self.update_sleep()
         self.check_stream()
         if self.playing_station_data:
@@ -2743,7 +2756,8 @@ class NeoRadioMain(Screen):
             lang,
             to_text(station.get("description", u"")),
         )
-        return term in fold_search(blob)
+        folded = fold_search(blob)
+        return all(word in folded for word in term.split())
 
     def apply_filters(self):
         result = []
@@ -3304,69 +3318,98 @@ class NeoRadioMain(Screen):
         self.touch_activity()
         self["station_list"].pageDown()
 
-    def set_volume_status(self, value):
+    @staticmethod
+    def volume_channels(controller):
+        # Read before writing. Never guess a default level if the mixer is unavailable.
         try:
-            if value is None:
-                value = '?'
-            self["status_label"].setText(tr("status_prefix", tr("volume_status", to_text(value))))
+            if callable(getattr(controller, "getVolumeLeft", None)) and callable(getattr(controller, "getVolumeRight", None)):
+                levels = (controller.getVolumeLeft(), controller.getVolumeRight())
+            else:
+                value = controller.getVolume()
+                levels = value if isinstance(value, (tuple, list)) else (value, value)
+            left, right = (int(x) for x in levels)
+            if 0 <= left <= 100 and 0 <= right <= 100:
+                return left, right
         except Exception:
             pass
+        return None
+
+    def refresh_volume(self, force=False):
+        controller = self.get_audio_volume_controller()
+        levels = self.volume_channels(controller) if controller is not None else None
+        try:
+            muted = bool(controller.isMuted()) if levels is not None else False
+        except Exception:
+            muted = False
+        value = max(levels) if levels is not None else None
+        state = (value, muted)
+        if force or state != self.volume_display_state:
+            text = u"VOL --" if value is None else u"%s  %d%%" % (tr("volume_muted") if muted else "VOL", value)
+            self.optional_label("volume_label", text)
+            if "volume_card" in self:
+                self["volume_card"].setValue(0 if muted or value is None else value)
+            self.volume_display_state = state
+        if levels is not None:
+            self.audio_master_volume = value
+        return value
 
     def adjust_system_volume(self, delta):
-        if self.consume_screensaver_key():
-            return
-        self.touch_activity()
+        if not self.consume_screensaver_key():
+            self.touch_activity()
         controller = self.get_audio_volume_controller()
-        if controller is None:
-            return
-        try:
-            if delta > 0 and hasattr(controller, 'volumeUp'):
-                controller.volumeUp()
-                self.set_volume_status(self.get_current_audio_volume())
+        levels = self.volume_channels(controller) if controller is not None else None
+        if levels is not None:
+            change = 1 if delta > 0 else -1
+            # Adjust both channels independently. Clamp only at the mixer limits.
+            if (change > 0 and max(levels) == 100) or (change < 0 and max(levels) == 0):
+                self.refresh_volume()
                 return
-            if delta < 0 and hasattr(controller, 'volumeDown'):
-                controller.volumeDown()
-                self.set_volume_status(self.get_current_audio_volume())
-                return
-        except Exception:
-            pass
-        current = self.get_current_audio_volume()
-        if current is None:
-            current = 50
-        try:
-            current = int(current)
-        except Exception:
-            current = 50
-        new_value = max(0, min(100, current + int(delta)))
-        try:
-            controller.setVolume(new_value, new_value)
-            self.audio_master_volume = new_value
-            self.set_volume_status(new_value)
-        except Exception:
-            pass
-
-    def volume_up(self):
-        self.adjust_system_volume(5)
-
-    def volume_down(self):
-        self.adjust_system_volume(-5)
-
-    def volume_mute(self):
-        if self.consume_screensaver_key():
-            return
-        self.touch_activity()
-        controller = self.get_audio_volume_controller()
-        if controller is None:
-            return
-        for method_name in ('volumeToggleMute', 'toggleMute', 'volumeMute'):
             try:
-                method = getattr(controller, method_name, None)
-                if method:
-                    method()
-                    self.set_volume_status(self.get_current_audio_volume())
-                    return
+                setter = getattr(controller, "setVolume", None)
+                if callable(setter):
+                    setter(*(max(0, min(100, level + change)) for level in levels))
+                else:
+                    # On these images a call without explicit arguments uses the TV step.
+                    step = controller.volumeUp if change > 0 else controller.volumeDown
+                    step(1, 1)
+                self.refresh_volume()
+                return
             except Exception:
                 pass
+        self.refresh_volume()
+        self["status_label"].setText(tr("volume_missing"))
+
+    def volume_key_boundary(self):
+        return 1
+
+    def volume_up(self):
+        self.adjust_system_volume(1)
+
+    def volume_down(self):
+        self.adjust_system_volume(-1)
+
+    def volume_mute(self):
+        if not self.consume_screensaver_key():
+            self.touch_activity()
+        controller = self.get_audio_volume_controller()
+        for name in ("volumeToggleMute", "toggleMute"):
+            method = getattr(controller, name, None)
+            if callable(method):
+                try:
+                    method()
+                    self.refresh_volume(force=True)
+                    return
+                except Exception:
+                    break
+        else:
+            try:
+                method = controller.volumeUnMute if controller.isMuted() else controller.volumeMute
+                method()
+                self.refresh_volume(force=True)
+                return
+            except Exception:
+                pass
+        self["status_label"].setText(tr("volume_missing"))
 
     def cancel_request(self):
         self.play_id += 1
@@ -3680,17 +3723,8 @@ class NeoRadioMain(Screen):
             return None
 
     def get_current_audio_volume(self):
-        controller = self.get_audio_volume_controller()
-        if controller is None:
-            return None
-        try:
-            value = controller.getVolume()
-            if isinstance(value, (list, tuple)):
-                value = max([int(x) for x in value])
-            value = int(value)
-            return max(0, min(100, value))
-        except Exception:
-            return None
+        levels = self.volume_channels(self.get_audio_volume_controller())
+        return max(levels) if levels is not None else None
 
     def apply_audio_balance(self):
         controller = self.get_audio_volume_controller()

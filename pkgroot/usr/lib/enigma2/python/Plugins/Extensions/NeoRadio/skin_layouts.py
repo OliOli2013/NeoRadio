@@ -65,6 +65,11 @@ def create_theme_skin(theme, fhd, assets_path):
             element("widget", bar, name=name+"_card", borderWidth=0, zPosition=5,
                     backgroundColor="#00"+track, foregroundColor="#00"+accent)
 
+    def volume(x, y, w, accent, track):
+        label("volume_label", x, y, 150, 36, 21, accent, "right")
+        element("widget", (x+166, y+13, w-166, 10), name="volume_card",
+                borderWidth=0, zPosition=5, backgroundColor="#00"+track, foregroundColor="#00"+accent)
+
     def keys(boxes, font, dark_yellow=True):
         for key, rect in zip(("red", "green", "yellow", "blue", "menu", "info"), boxes):
             color = "261A05" if dark_yellow and key == "yellow" else WHITE
@@ -113,7 +118,8 @@ def create_theme_skin(theme, fhd, assets_path):
         label("audio_help", 1010, 685, 606, 32, 19, MUTED, "right")
         equalizer([(597, 728, 299, 81), (954, 728, 299, 81), (1311, 728, 299, 81)],
                   WHITE, MUTED, MINT, "354962")
-        label("status_label", 40, 835, 1600, 36, 21, MUTED)
+        label("status_label", 40, 835, 1130, 36, 21, MUTED)
+        volume(1184, 835, 442, MINT, "354962")
         boxes = []
         for i, color in enumerate(("FC5968", "4DD697", "FFCA64", "579EFF", "70849D", "70849D")):
             x = 28 + 273*i
@@ -155,6 +161,10 @@ def create_theme_skin(theme, fhd, assets_path):
                   (845, 788, 232, 40), (1110, 788, 257, 40), (1401, 788, 240, 40)], 21)
             label("status_label", 52, 864, 697, 38, 21, WHITE)
             label("credits_footer", 759, 864, 528, 38, 18, MUTED, "right")
+            # Cover the lettering baked into the bottom right of the Future background.
+            block((1294, 859, 353, 48), "061526", 1)
+            block((1302, 867, 3, 32), cyan, 2)
+            volume(1308, 864, 319, cyan, "35536C")
         else:
             ivory, warm, dark = "FFF2DD", "EBC58B", "3B210C"
             label("list_title", 161, 118, 205, 40, 27, dark, "center")
@@ -179,7 +189,8 @@ def create_theme_skin(theme, fhd, assets_path):
             # Cover the original printed key captions and use a single clean rail.
             block((96, 765, 1490, 5), "AE7335")
             block((96, 770, 1490, 111), "28160E")
-            label("status_label", 119, 775, 1444, 36, 21, ivory, "center")
+            label("status_label", 119, 775, 1000, 36, 21, ivory)
+            volume(1130, 775, 390, warm, "714323")
             for x, w, fill in ((109, 238, "82291D"), (363, 204, "315B27"),
                                (586, 193, "8A5E19"), (798, 196, "1F4260"),
                                (1011, 264, "503420"), (1289, 252, "503420")):
